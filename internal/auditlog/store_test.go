@@ -6,24 +6,41 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"iag-erp/backend/internal/db"
+	"iag-erp/backend/internal/migrate"
 )
 
 // Rows queued by LogAPIRequest reach erp_api_audit by Close at the latest,
 // stamped with the request time rather than the flush time.
 //
-// Needs a migrated database: TEST_DATABASE_URL=... go test ./internal/auditlog
+// Migrates the database first: TEST_DATABASE_URL=... go test ./internal/auditlog
 func TestLogAPIRequestIsBatchedAndFlushedOnClose(t *testing.T) {
 	url := os.Getenv("TEST_DATABASE_URL")
 	if url == "" {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	pool, err := db.NewPool(ctx, url)
+	// Packages run in parallel against one database, and NewPool's
+	// CREATE SCHEMA IF NOT EXISTS can lose a race with another package's
+	// (23505 on pg_namespace). Retry the connect rather than flake.
+	var pool *pgxpool.Pool
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if pool, err = db.NewPool(ctx, url); err == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	// CI hands over an empty database; migrate.Up is idempotent and locked.
+	if err := migrate.Up(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 
 	marker := "/__audit_batch_probe/" + time.Now().Format("150405.000000")
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM erp_api_audit WHERE path = $1`, marker) })
