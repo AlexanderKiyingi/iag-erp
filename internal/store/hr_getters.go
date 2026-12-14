@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -147,6 +148,69 @@ func (s *Store) ListOperatorRoster(ctx context.Context, plantCode string, limit,
 	for rows.Next() {
 		var r OperatorRosterRow
 		if err := rows.Scan(&r.EmployeeNo, &r.FirstName, &r.LastName, &r.JobTitle, &r.Status, &r.PlantCode, &r.OperatorRef); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DepartmentRosterRow is one person on a department roster: what another
+// service needs to offer HR's people in a picker, and no personal fields.
+type DepartmentRosterRow struct {
+	EmployeeNo     string `json:"employee_no"`
+	FirstName      string `json:"first_name"`
+	LastName       string `json:"last_name"`
+	JobTitle       string `json:"job_title"`
+	Status         string `json:"status"`
+	EmploymentType string `json:"employment_type"`
+	DepartmentCode string `json:"department_code"`
+	PlantCode      string `json:"plant_code"`
+	UserID         string `json:"user_id,omitempty"`
+}
+
+// ListDepartmentRoster returns the employees and consultants in the given
+// departments (codes from erp_departments), active or not, so a consumer can
+// deactivate people who left or moved. HR is the only place people are
+// enrolled; other services select from this list. Paged by employee_no.
+func (s *Store) ListDepartmentRoster(ctx context.Context, departments []string, plantCode string, limit, offset int) ([]DepartmentRosterRow, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	codes := make([]string, 0, len(departments))
+	for _, d := range departments {
+		if d = strings.ToUpper(strings.TrimSpace(d)); d != "" {
+			codes = append(codes, d)
+		}
+	}
+	if len(codes) == 0 {
+		return nil, fmt.Errorf("%w: department is required, e.g. ?department=MAINT", ErrBadInput)
+	}
+	q := `SELECT e.employee_no, e.first_name, e.last_name, COALESCE(e.job_title, ''), e.status,
+	             e.employment_type, d.code, COALESCE(e.plant_code, ''), COALESCE(e.user_id::text, '')
+	      FROM erp_employees e
+	      JOIN erp_departments d ON d.id = e.department_id
+	      WHERE upper(d.code) = ANY($1)`
+	args := []any{codes}
+	if plantCode = strings.TrimSpace(plantCode); plantCode != "" {
+		args = append(args, plantCode)
+		q += ` AND e.plant_code = $2`
+	}
+	args = append(args, limit, offset)
+	q += ` ORDER BY e.employee_no LIMIT $` + itoa(len(args)-1) + ` OFFSET $` + itoa(len(args))
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DepartmentRosterRow{}
+	for rows.Next() {
+		var r DepartmentRosterRow
+		if err := rows.Scan(&r.EmployeeNo, &r.FirstName, &r.LastName, &r.JobTitle, &r.Status,
+			&r.EmploymentType, &r.DepartmentCode, &r.PlantCode, &r.UserID); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
