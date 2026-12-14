@@ -453,6 +453,19 @@ func (a *API) RunBirthdayReminders(c *gin.Context) {
 // operator registry, and nothing personal. Open to allow-listed service
 // callers; a person needs erp.view_employee and is not record-scoped
 // because the payload carries nothing HR_SCOPE_ENFORCED protects.
+// DepartmentRoster lists HR's people in one or more departments
+// (?department=MAINT or ?department=MAINT,PROD; optional ?plant=), for other
+// services' people pickers and projections. Same access as /operator-roster.
+func (a *API) DepartmentRoster(c *gin.Context) {
+	items, err := a.Store.ListDepartmentRoster(c.Request.Context(), strings.Split(c.Query("department"), ","),
+		c.Query("plant"), queryInt(c, "limit", 200), queryInt(c, "offset", 0))
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
 func (a *API) OperatorRoster(c *gin.Context) {
 	items, err := a.Store.ListOperatorRoster(c.Request.Context(), c.Query("plant"), queryInt(c, "limit", 200), queryInt(c, "offset", 0))
 	if err != nil {
