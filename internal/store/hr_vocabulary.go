@@ -26,7 +26,9 @@ import "strings"
 // EmploymentTypes are the values erp_employees.employment_type and
 // erp_job_requisitions.employment_type accept. A requisition and the employee
 // hired into it must share the list or the requisition cannot be filled.
-var EmploymentTypes = []string{"permanent", "contract", "casual", "intern"}
+// "consultant" (migration 027) is a person HR records who is paid by Finance
+// against an invoice, not by payroll; payrollEmployees leaves them out.
+var EmploymentTypes = []string{"permanent", "contract", "casual", "intern", "consultant"}
 
 // EmployeeStatuses are the values erp_employees.status accepts.
 var EmployeeStatuses = []string{"active", "on_leave", "terminated", "probation", "suspended"}

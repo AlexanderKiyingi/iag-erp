@@ -120,6 +120,7 @@ func TestNormaliseVocabularyAcceptsHowFormsSpellThings(t *testing.T) {
 		{"Permanent", "permanent"},
 		{"Intern", "intern"},
 		{"Casual", "casual"},
+		{"Consultant", "consultant"},
 	} {
 		got, ok := NormaliseEmploymentType(tc.in)
 		if !ok || got != tc.want {
