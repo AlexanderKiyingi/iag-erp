@@ -44,7 +44,13 @@ func writeStoreError(c *gin.Context, err error) {
 	case errors.Is(err, store.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 	case errors.Is(err, store.ErrConflict):
-		c.JSON(http.StatusConflict, gin.H{"error": "conflict"})
+		// A wrapped conflict carries the reason ("production order X is
+		// running; let it finish"); a bare one has nothing more to say.
+		msg := "conflict"
+		if err != store.ErrConflict {
+			msg = err.Error()
+		}
+		c.JSON(http.StatusConflict, gin.H{"error": msg})
 	case errors.Is(err, store.ErrForbidden):
 		// 403 rather than 404: the caller holds the permission for this kind of
 		// record, just not for this one. Hiding that distinction would leave an
