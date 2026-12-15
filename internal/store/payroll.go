@@ -287,7 +287,9 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 
 // payrollEmployees is who gets paid: everyone on the roster who had not left by
 // the end of the period. Terminated staff are excluded; someone on leave, on
-// probation or suspended is still owed their pay.
+// probation or suspended is still owed their pay. Consultants are excluded too:
+// HR records them, but Finance pays them against an invoice, so payroll neither
+// pays them nor lists them as skipped.
 func (s *Store) payrollEmployees(ctx context.Context, asOf time.Time) ([]payrollEmployee, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT e.id, e.employee_no, e.first_name || ' ' || e.last_name,
@@ -295,6 +297,7 @@ func (s *Store) payrollEmployees(ctx context.Context, asOf time.Time) ([]payroll
 		FROM erp_employees e
 		LEFT JOIN erp_departments d ON d.id = e.department_id
 		WHERE e.status <> 'terminated'
+		  AND e.employment_type <> 'consultant'
 		  AND (e.hire_date IS NULL OR e.hire_date <= $1::date)
 		ORDER BY e.employee_no`, asOf)
 	if err != nil {

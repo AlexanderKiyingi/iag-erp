@@ -553,3 +553,39 @@ func TestUpdateEmployeeWithOnlyAPhoneSucceeds(t *testing.T) {
 		t.Fatalf("manager still %q after clear", *updated.ManagerEmployeeNo)
 	}
 }
+
+// Consultants are on HR's roster but paid by Finance against an invoice, so a
+// pay run must leave them out: not paid, and not listed as skipped either.
+func TestPayrollLeavesConsultantsOut(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	staff := f.newEmployee("STAFF", "")
+	consultant, err := f.store.CreateEmployee(ctx, CreateEmployeeInput{
+		EmployeeNo:     f.employeeNo("CONSULT"),
+		FirstName:      "Test",
+		LastName:       "Consultant",
+		EmploymentType: "Consultant",
+		HireDate:       "2020-01-01",
+	})
+	if err != nil {
+		t.Fatalf("a consultant must be accepted: %v", err)
+	}
+	if consultant.EmploymentType != "consultant" {
+		t.Fatalf("employment_type=%q, want consultant", consultant.EmploymentType)
+	}
+
+	people, err := f.store.payrollEmployees(ctx, time.Now())
+	if err != nil {
+		t.Fatalf("payrollEmployees: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, p := range people {
+		seen[p.employeeNo] = true
+	}
+	if !seen[staff.EmployeeNo] {
+		t.Fatalf("permanent employee %s missing from the pay run", staff.EmployeeNo)
+	}
+	if seen[consultant.EmployeeNo] {
+		t.Fatalf("consultant %s must not be in the pay run", consultant.EmployeeNo)
+	}
+}
