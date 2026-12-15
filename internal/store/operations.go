@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -168,24 +169,43 @@ func (s *Store) UpdateProductionOrder(ctx context.Context, poNum string, in Upda
 	return &po, nil
 }
 
+// DeleteProductionOrder cancels a production order; it no longer removes
+// the row. iag-production holds orders by po_num (runs, plans, outputs), so a
+// deleted order left a running or finished one pointing at nothing.
+//
+// An order that is running or completed is refused: finish it instead. A
+// queued or scheduled one becomes cancelled and erp.production_order.deleted
+// is still published, which iag-production already treats as "cancel unless
+// started". Cancelling a cancelled order is a no-op.
 func (s *Store) DeleteProductionOrder(ctx context.Context, poNum string) error {
 	poNum = strings.TrimSpace(poNum)
 	if poNum == "" {
 		return ErrBadInput
 	}
-	var po ProductionOrder
-	err := s.pool.QueryRow(ctx, `
-		DELETE FROM erp_production_orders WHERE po_num = $1
+	po, err := s.getProductionOrderByNum(ctx, poNum)
+	if err != nil {
+		return err
+	}
+	switch po.Status {
+	case "cancelled":
+		return nil
+	case "running", "completed":
+		return fmt.Errorf("%w: production order %s is %s; it can't be deleted or cancelled. Let it finish", ErrConflict, poNum, po.Status)
+	}
+	err = s.pool.QueryRow(ctx, `
+		UPDATE erp_production_orders SET status = 'cancelled', updated_at = NOW()
+		WHERE po_num = $1 AND status NOT IN ('running', 'completed')
 		RETURNING id, po_num, customer, product, qty_kg, origin_lot, asset_tag, status, due_at, erp_ref, created_at, updated_at`,
 		poNum).Scan(&po.ID, &po.PONum, &po.Customer, &po.Product, &po.QtyKg, &po.OriginLot,
 		&po.AssetTag, &po.Status, &po.DueAt, &po.ERPRef, &po.CreatedAt, &po.UpdatedAt)
+	if err == pgx.ErrNoRows {
+		// Started between the read and the update.
+		return fmt.Errorf("%w: production order %s has just started; let it finish", ErrConflict, poNum)
+	}
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return ErrNotFound
-		}
 		return err
 	}
-	s.emitProductionOrder(ctx, events.TypeProductionOrderDeleted, &po)
+	s.emitProductionOrder(ctx, events.TypeProductionOrderDeleted, po)
 	return nil
 }
 
