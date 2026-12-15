@@ -466,6 +466,17 @@ func (a *API) DepartmentRoster(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items})
 }
 
+// PeopleDirectory is HR's working people, any department, searchable: what a
+// service offers in a "pick someone from HR" box. Service tokens may call it.
+func (a *API) PeopleDirectory(c *gin.Context) {
+	items, err := a.Store.SearchPeopleDirectory(c.Request.Context(), c.Query("q"), c.Query("employee_no"), queryInt(c, "limit", 20))
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
 func (a *API) OperatorRoster(c *gin.Context) {
 	items, err := a.Store.ListOperatorRoster(c.Request.Context(), c.Query("plant"), queryInt(c, "limit", 200), queryInt(c, "offset", 0))
 	if err != nil {

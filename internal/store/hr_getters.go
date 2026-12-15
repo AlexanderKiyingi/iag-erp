@@ -205,6 +205,47 @@ func (s *Store) ListDepartmentRoster(ctx context.Context, departments []string, 
 	if err != nil {
 		return nil, err
 	}
+	return scanRosterRows(rows)
+}
+
+// SearchPeopleDirectory finds working people (active, probation or on leave)
+// in any department, for another service's "pick someone from HR" box:
+// maintenance claiming an employee as a technician is the first. Same fields
+// as the department roster, so nothing personal or about pay leaves HR.
+//
+// employeeNo, when set, is an exact lookup (case ignored) and q is ignored.
+// Otherwise q matches name, employee number, job title or department code;
+// an empty q returns the first people by name.
+func (s *Store) SearchPeopleDirectory(ctx context.Context, q, employeeNo string, limit int) ([]DepartmentRosterRow, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	sql := `SELECT e.employee_no, e.first_name, e.last_name, COALESCE(e.job_title, ''), e.status,
+	               e.employment_type, COALESCE(d.code, ''), COALESCE(e.plant_code, ''), COALESCE(e.user_id::text, '')
+	        FROM erp_employees e
+	        LEFT JOIN erp_departments d ON d.id = e.department_id
+	        WHERE lower(e.status) IN ('active', 'probation', 'on_leave')`
+	args := []any{}
+	if no := strings.TrimSpace(employeeNo); no != "" {
+		args = append(args, no)
+		sql += ` AND lower(e.employee_no) = lower($1)`
+	} else if q = strings.TrimSpace(q); q != "" {
+		args = append(args, "%"+strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q)+"%")
+		sql += ` AND (e.first_name || ' ' || e.last_name ILIKE $1 OR e.employee_no ILIKE $1
+		              OR COALESCE(e.job_title, '') ILIKE $1 OR COALESCE(d.code, '') ILIKE $1)`
+	}
+	args = append(args, limit)
+	sql += ` ORDER BY e.first_name, e.last_name, e.employee_no LIMIT $` + itoa(len(args))
+	rows, err := s.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanRosterRows(rows)
+}
+
+// scanRosterRows reads the column list the department roster and the people
+// directory share.
+func scanRosterRows(rows pgx.Rows) ([]DepartmentRosterRow, error) {
 	defer rows.Close()
 	out := []DepartmentRosterRow{}
 	for rows.Next() {
