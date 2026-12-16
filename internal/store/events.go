@@ -64,6 +64,7 @@ func employeeEventData(e *Employee) map[string]any {
 
 func (s *Store) emitEmployeeCreated(ctx context.Context, e *Employee) {
 	s.emit(ctx, events.TypeEmployeeCreated, employeeEventData(e), e.EmployeeNo)
+	s.notifyRosterChanged()
 }
 
 func (s *Store) emitEmployeeUpdated(ctx context.Context, e *Employee) {
@@ -72,6 +73,7 @@ func (s *Store) emitEmployeeUpdated(ctx context.Context, e *Employee) {
 		eventType = events.TypeEmployeeTerminated
 	}
 	s.emit(ctx, eventType, employeeEventData(e), e.EmployeeNo)
+	s.notifyRosterChanged()
 }
 
 func (s *Store) emitLeaveEvent(ctx context.Context, eventType string, lr *LeaveRequest) {
