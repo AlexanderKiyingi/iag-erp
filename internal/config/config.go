@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/alvor-technologies/iag-platform-go/corsenv"
 	"github.com/alvor-technologies/iag-platform-go/runtimeenv"
@@ -57,6 +58,15 @@ type Config struct {
 	// computes statutory deductions against live pay data, and it should not be
 	// reachable anywhere the tax tables have not been reviewed.
 	PayrollEnabled bool
+
+	// EmployeeGroupSync pushes HR's working roster to the authentication
+	// service's employee group (which carries procurement.request_purchase).
+	// Off by default; needs SERVICE_CLIENT_SECRET and an auth build that has
+	// PUT /v1/service/groups/employee/members.
+	EmployeeGroupSync bool
+	// EmployeeGroupSyncInterval is the safety-net full push between the pushes
+	// that follow each employee change.
+	EmployeeGroupSyncInterval time.Duration
 }
 
 func Load() (*Config, error) {
@@ -95,7 +105,14 @@ func Load() (*Config, error) {
 		HRWorkWeek:               getenv("HR_WORK_WEEK", "1,2,3,4,5"),
 		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),
 		PayrollEnabled:           getenv("PAYROLL_ENABLED", "false") == "true",
+		EmployeeGroupSync:        getenv("EMPLOYEE_GROUP_SYNC", "false") == "true",
 	}
+
+	interval, err := time.ParseDuration(getenv("EMPLOYEE_GROUP_SYNC_INTERVAL", "15m"))
+	if err != nil || interval < time.Minute {
+		return nil, fmt.Errorf("EMPLOYEE_GROUP_SYNC_INTERVAL must be a duration of at least 1m (got %q)", os.Getenv("EMPLOYEE_GROUP_SYNC_INTERVAL"))
+	}
+	c.EmployeeGroupSyncInterval = interval
 
 	if c.DatabaseURL == "" {
 		return nil, fmt.Errorf("DATABASE_URL is required")

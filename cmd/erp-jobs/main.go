@@ -7,8 +7,11 @@ import (
 	"os"
 	"time"
 
+	platformserviceauth "github.com/alvor-technologies/iag-platform-go/serviceauth"
+
 	"iag-erp/backend/internal/config"
 	"iag-erp/backend/internal/db"
+	"iag-erp/backend/internal/employeesync"
 	"iag-erp/backend/internal/notify"
 	"iag-erp/backend/internal/store"
 )
@@ -18,6 +21,8 @@ func main() {
 	birthdayReminders := flag.Bool("birthday-reminders", false, "Send birthday reminder emails (employee, manager, HR)")
 	leaveDaemon := flag.Bool("daemon", false, "Run leave reconcile hourly")
 	birthdayDaemon := flag.Bool("birthday-daemon", false, "Run birthday reminders daily at 08:00 UTC")
+	employeeGroupSync := flag.Bool("employee-group-sync", false, "Push HR's whole working roster to auth's employee group once (backfill), then exit")
+	listSkipped := flag.Bool("list-skipped", false, "With -employee-group-sync: print the roster entries auth has no account for")
 	flag.Parse()
 
 	ctx := context.Background()
@@ -33,6 +38,11 @@ func main() {
 	defer pool.Close()
 
 	st := store.New(pool)
+
+	if *employeeGroupSync {
+		runEmployeeGroupSync(ctx, st, cfg, *listSkipped)
+		return
+	}
 
 	if *leaveReconcile || (*leaveDaemon && !*birthdayReminders) {
 		runLeaveReconcile(ctx, st)
@@ -106,4 +116,36 @@ func sleepUntilNextUTC(hour, minute int) {
 		next = next.Add(24 * time.Hour)
 	}
 	time.Sleep(time.Until(next))
+}
+
+// runEmployeeGroupSync is the one-off backfill: it pushes the whole working
+// roster to auth's employee group and reports what changed.
+func runEmployeeGroupSync(ctx context.Context, st *store.Store, cfg *config.Config, listSkipped bool) {
+	if cfg.ServiceClientSecret == "" {
+		log.Fatal("employee group sync requires SERVICE_CLIENT_SECRET")
+	}
+	client := platformserviceauth.NewClient(platformserviceauth.Options{
+		TokenURL:     cfg.AuthTokenURL,
+		ClientID:     cfg.ServiceClientID,
+		ClientSecret: cfg.ServiceClientSecret,
+		Audience:     "iag.authentication",
+	})
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	res, err := employeesync.New(st, client, cfg.JWTIssuer).Push(pctx)
+	if err != nil {
+		log.Printf("employee group sync failed: %v", err)
+		os.Exit(1)
+	}
+	log.Printf("employee group sync: roster=%d added=%d removed=%d unchanged=%d no_login=%d no_identity=%d",
+		res.People, res.Added, res.Removed, res.Unchanged,
+		len(res.Skipped.Emails)+len(res.Skipped.UserIDs), res.WithoutIdentity)
+	if listSkipped {
+		for _, e := range res.Skipped.Emails {
+			log.Printf("no login in auth: %s", e)
+		}
+		for _, id := range res.Skipped.UserIDs {
+			log.Printf("no login in auth (user id): %s", id)
+		}
+	}
 }

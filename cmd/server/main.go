@@ -115,6 +115,8 @@ func main() {
 		Verifier: verifier,
 	})
 
+	startEmployeeGroupSync(ctx, cfg, st)
+
 	if cfg.AuthMode == "jwt" && cfg.ServiceClientSecret != "" {
 		go registerPermissionsLoop(ctx, cfg)
 	} else if cfg.AuthMode == "jwt" {

@@ -39,6 +39,7 @@ var (
 type Store struct {
 	pool            *pgxpool.Pool
 	events          EventPublisher
+	rosterChanged   func()
 	workWeek        WorkWeek
 	leaveCheckBasis string
 }
