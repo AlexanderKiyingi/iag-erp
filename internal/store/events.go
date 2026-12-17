@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"time"
+
 	"github.com/jackc/pgx/v5"
 
 	"iag-erp/backend/internal/events"
@@ -74,6 +76,48 @@ func (s *Store) emitEmployeeUpdated(ctx context.Context, e *Employee) {
 	}
 	s.emit(ctx, eventType, employeeEventData(e), e.EmployeeNo)
 	s.notifyRosterChanged()
+}
+
+// departmentEventData is the payload of every erp.department.* event: enough
+// for a consumer to keep a full copy of the department list. Departments have
+// no parent in this model, so there is no parent_code. erp_departments has no
+// updated_at column, so updated_at is the moment of the change being announced
+// — it is stamped here, right after the write, and only ever moves forward.
+func departmentEventData(d *Department, at time.Time) map[string]any {
+	if d == nil {
+		return map[string]any{}
+	}
+	data := map[string]any{
+		"code":       d.Code,
+		"name":       d.Name,
+		"active":     d.Active,
+		"updated_at": at.UTC().Format(time.RFC3339Nano),
+	}
+	if d.PlantCode != nil && *d.PlantCode != "" {
+		data["plant_code"] = *d.PlantCode
+	}
+	return data
+}
+
+// departmentUpdateEventType names an update by what it did to the active flag:
+// switching it off is a deactivation, switching it back on a reactivation, and
+// anything else (a rename, a plant move, HR's own attrs) a plain update.
+func departmentUpdateEventType(wasActive, isActive bool) string {
+	switch {
+	case wasActive && !isActive:
+		return events.TypeDepartmentDeactivated
+	case !wasActive && isActive:
+		return events.TypeDepartmentReactivated
+	default:
+		return events.TypeDepartmentUpdated
+	}
+}
+
+func (s *Store) emitDepartment(ctx context.Context, eventType string, d *Department) {
+	if d == nil {
+		return
+	}
+	s.emit(ctx, eventType, departmentEventData(d, time.Now()), d.Code)
 }
 
 func (s *Store) emitLeaveEvent(ctx context.Context, eventType string, lr *LeaveRequest) {

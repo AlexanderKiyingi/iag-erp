@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,7 +22,9 @@ func (a *API) GetDepartment(c *gin.Context) {
 }
 
 func (a *API) ListDepartments(c *gin.Context) {
-	includeInactive := c.Query("all") == "true"
+	// include_inactive is what other services send when they keep a copy of
+	// the department list; all is the HR app's older spelling of the same.
+	includeInactive := c.Query("include_inactive") == "true" || c.Query("all") == "true"
 	items, err := a.Store.ListDepartments(c.Request.Context(), includeInactive)
 	if err != nil {
 		writeStoreError(c, err)
@@ -51,6 +54,12 @@ func (a *API) UpdateDepartment(c *gin.Context) {
 		return
 	}
 	item, err := a.Store.UpdateDepartment(c.Request.Context(), c.Param("code"), body)
+	if errors.Is(err, store.ErrDepartmentCodeImmutable) {
+		// Said in full rather than the generic "invalid input": the caller
+		// needs to know a rename is the way to do what it was trying to do.
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a department's code cannot be changed; change its name instead"})
+		return
+	}
 	if err != nil {
 		writeStoreError(c, err)
 		return
