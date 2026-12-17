@@ -10,6 +10,14 @@ const (
 	TypeEmployeeUpdated    = "erp.employee.updated"
 	TypeEmployeeTerminated = "erp.employee.terminated"
 
+	// Department events let other services (warehouse first) keep a copy of
+	// HR's departments keyed by department code. The code never changes once
+	// created, so it is the event key; a rename is an updated event.
+	TypeDepartmentCreated     = "erp.department.created"
+	TypeDepartmentUpdated     = "erp.department.updated"
+	TypeDepartmentDeactivated = "erp.department.deactivated"
+	TypeDepartmentReactivated = "erp.department.reactivated"
+
 	TypeLeaveApproved  = "erp.leave.approved"
 	TypeLeaveRejected  = "erp.leave.rejected"
 	TypeLeaveCancelled = "erp.leave.cancelled"

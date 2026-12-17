@@ -51,7 +51,9 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/platform/status", appmw.RequireStaff(), api.PlatformStatus)
 		v1.GET("/bootstrap", appmw.RequirePermission("erp.view_hr_overview"), api.Bootstrap)
 
-		v1.GET("/departments", appmw.RequirePermission("erp.view_employee"), api.ListDepartments)
+		// Service-readable so other services (warehouse first) can keep a copy
+		// of HR's departments keyed by code; ?include_inactive=true for all.
+		v1.GET("/departments", appmw.RequireServiceOrPermission("erp.view_employee"), api.ListDepartments)
 		v1.GET("/departments/:code", appmw.RequirePermission("erp.view_employee"), api.GetDepartment)
 		v1.POST("/departments", appmw.RequirePermission("erp.change_employee"), api.CreateDepartment)
 		v1.PATCH("/departments/:code", appmw.RequirePermission("erp.change_employee"), api.UpdateDepartment)

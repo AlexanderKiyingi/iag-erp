@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -189,10 +190,20 @@ func (s *Store) CreateDepartment(ctx context.Context, in CreateDepartmentInput) 
 		return nil, err
 	}
 	d.Attrs = scanAttrs(out)
+	s.emitDepartment(ctx, events.TypeDepartmentCreated, &d)
 	return &d, nil
 }
 
+// ErrDepartmentCodeImmutable refuses a PATCH that tries to change a
+// department's code. Other services (warehouse first) key their own records by
+// the code and keep a copy of HR's departments, so a code is an identity, not a
+// label: a rename changes the name only.
+var ErrDepartmentCodeImmutable = fmt.Errorf("%w: a department's code cannot be changed; change its name instead", ErrBadInput)
+
 type UpdateDepartmentInput struct {
+	// Code is accepted only so a caller that echoes the record back is not
+	// refused. Anything other than the department's own code is rejected.
+	Code      string         `json:"code,omitempty"`
 	Name      string         `json:"name"`
 	PlantCode string         `json:"plant_code"`
 	Active    *bool          `json:"active"`
@@ -204,6 +215,9 @@ func (s *Store) UpdateDepartment(ctx context.Context, code string, in UpdateDepa
 	if code == "" {
 		return nil, ErrBadInput
 	}
+	if err := checkDepartmentCodeUnchanged(code, in.Code); err != nil {
+		return nil, err
+	}
 	// A nil Attrs means "leave it alone", matching how every other field on this
 	// update behaves. Sending an empty map would erase what HR recorded about
 	// the department because a caller happened not to send the key.
@@ -213,16 +227,20 @@ func (s *Store) UpdateDepartment(ctx context.Context, code string, in UpdateDepa
 	}
 	var d Department
 	var out []byte
+	var wasActive bool
+	// prev locks the row and carries its active flag from before the update, so
+	// the event can say whether this change deactivated or reactivated it.
 	err := s.pool.QueryRow(ctx, `
-		UPDATE erp_departments SET
-		  name = COALESCE(NULLIF($2,''), name),
-		  plant_code = CASE WHEN $3 = '' THEN plant_code ELSE NULLIF($3,'') END,
-		  active = COALESCE($4, active),
-		  attrs = COALESCE($5, attrs)
-		WHERE code = $1
-		RETURNING id, code, name, plant_code, active, attrs, created_at`,
+		UPDATE erp_departments d SET
+		  name = COALESCE(NULLIF($2,''), d.name),
+		  plant_code = CASE WHEN $3 = '' THEN d.plant_code ELSE NULLIF($3,'') END,
+		  active = COALESCE($4, d.active),
+		  attrs = COALESCE($5, d.attrs)
+		FROM (SELECT id, active AS was_active FROM erp_departments WHERE code = $1 FOR UPDATE) prev
+		WHERE d.id = prev.id
+		RETURNING d.id, d.code, d.name, d.plant_code, d.active, d.attrs, d.created_at, prev.was_active`,
 		code, in.Name, in.PlantCode, in.Active, attrs).Scan(
-		&d.ID, &d.Code, &d.Name, &d.PlantCode, &d.Active, &out, &d.CreatedAt)
+		&d.ID, &d.Code, &d.Name, &d.PlantCode, &d.Active, &out, &d.CreatedAt, &wasActive)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
@@ -230,7 +248,18 @@ func (s *Store) UpdateDepartment(ctx context.Context, code string, in UpdateDepa
 		return nil, err
 	}
 	d.Attrs = scanAttrs(out)
+	s.emitDepartment(ctx, departmentUpdateEventType(wasActive, d.Active), &d)
 	return &d, nil
+}
+
+// checkDepartmentCodeUnchanged refuses a body code that differs from the
+// department being updated. An empty body code means "not sent".
+func checkDepartmentCodeUnchanged(pathCode, bodyCode string) error {
+	bodyCode = strings.ToUpper(strings.TrimSpace(bodyCode))
+	if bodyCode != "" && bodyCode != strings.ToUpper(strings.TrimSpace(pathCode)) {
+		return ErrDepartmentCodeImmutable
+	}
+	return nil
 }
 
 type ListEmployeesFilter struct {
