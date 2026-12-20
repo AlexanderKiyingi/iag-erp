@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -212,6 +213,12 @@ type HRSettings struct {
 	PerDiem            []PerDiemRate   `json:"per_diem"`
 	Allowances         []AllowanceType `json:"allowances"`
 	Shifts             []ShiftType     `json:"shifts"`
+	// PayDay is "last" (the last working day), a day of the month "1" to "31",
+	// or empty until HR sets it. A day off work moves back to the working day
+	// before it.
+	PayDay string `json:"pay_day"`
+	// ProbationDays is how long a new starter is on probation; 0 until HR sets it.
+	ProbationDays int `json:"probation_days"`
 }
 
 // Rates start at zero, and a claim for something without a rate is refused
@@ -272,6 +279,14 @@ func (in HRSettings) check() error {
 		in.AccountDays > 60 || in.DirectorAbove < 0 || in.FinanceLoanAbove < 0 ||
 		len(in.PerDiem) == 0 || len(in.Allowances) == 0 || len(in.Shifts) == 0 {
 		return ErrBadInput
+	}
+	if in.ProbationDays < 0 || in.ProbationDays > 365 {
+		return ErrBadInput
+	}
+	if in.PayDay != "" && in.PayDay != "last" {
+		if n, err := strconv.Atoi(in.PayDay); err != nil || n < 1 || n > 31 {
+			return ErrBadInput
+		}
 	}
 	seen := map[string]bool{}
 	named := func(group, name string) bool {

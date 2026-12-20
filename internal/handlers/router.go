@@ -185,6 +185,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// the store works out who may read, decide and pay each one.
 		v1.GET("/hr-settings", api.GetHRSettings)
 		v1.PATCH("/hr-settings", appmw.RequirePermission("erp.change_hr_records"), api.SaveHRSettings)
+		v1.POST("/grievances", appmw.RequirePermission("erp.change_hr_records"), api.RecordGrievance)
+		v1.GET("/hr-changes", appmw.RequirePermission("erp.change_hr_records"), api.HRChanges)
 		v1.GET("/staff-requests", api.ListStaffRequests)
 		v1.POST("/staff-requests", api.CreateStaffRequest)
 		v1.GET("/staff-requests/:id", api.GetStaffRequest)

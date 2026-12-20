@@ -420,6 +420,37 @@ func TestWorkplaceHiringAndMyPage(t *testing.T) {
 	if len(d.call(200, "staff", "GET", "/me/desk?only=grievances", nil)["grievances"].([]any)) != 1 {
 		t.Error("the grievance is missing")
 	}
+	if got := d.call(200, "hr", "POST", "/grievances", m{"employee_no": d.no("staff"), "category": "Working conditions", "text": "Told HR at the gate"}); !strings.HasPrefix(fmt.Sprint(got["reference"]), "GRV-") {
+		t.Errorf("HR's grievance has no reference: %v", got)
+	}
+	d.call(403, "staff", "POST", "/grievances", m{"employee_no": d.no("staff"), "category": "Pay", "text": "x"})
+
+	// Pay day and the staff file on My HR.
+	if got := d.call(200, "staff", "GET", "/me/desk?only=next_pay_day", nil); got["next_pay_day"] != "" {
+		t.Errorf("no pay day is set yet, got %v", got["next_pay_day"])
+	}
+	set := d.call(200, "hr", "GET", "/hr-settings", nil)
+	set["pay_day"], set["probation_days"] = "31", 400
+	d.call(400, "hr", "PATCH", "/hr-settings", set)
+	set["probation_days"] = 90
+	d.call(200, "hr", "PATCH", "/hr-settings", set)
+	pay, _ := time.Parse("2006-01-02", fmt.Sprint(d.call(200, "staff", "GET", "/me/desk?only=next_pay_day", nil)["next_pay_day"]))
+	if pay.IsZero() || pay.Weekday() == time.Saturday || pay.Weekday() == time.Sunday || pay.Before(time.Now().AddDate(0, 0, -1)) {
+		t.Errorf("next pay day %v", pay)
+	}
+	missing := fmt.Sprint(d.call(200, "staff", "GET", "/me/desk?only=documents_missing", nil)["documents_missing"])
+	if !strings.Contains(missing, "National ID") || strings.Contains(missing, "Next of kin") || strings.Contains(missing, "Phone") {
+		t.Errorf("documents missing: %s", missing)
+	}
+
+	// The trail in words: HR reads it, staff do not.
+	d.call(403, "staff", "GET", "/hr-changes", nil)
+	trail := fmt.Sprint(d.call(200, "hr", "GET", "/hr-changes", nil)["items"])
+	for _, want := range []string{"Recorded a medical check for", "Issued "} {
+		if !strings.Contains(trail, want) {
+			t.Errorf("the trail lacks %q: %.400s", want, trail)
+		}
+	}
 
 	saved := d.call(200, "staff", "POST", "/me/reports", m{"name": "Mine", "definition": m{"source": "staff"}})
 	d.call(404, "other", "DELETE", "/me/reports/"+saved["id"].(string), nil)

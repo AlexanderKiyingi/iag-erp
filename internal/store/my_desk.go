@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -74,28 +77,44 @@ func (s *Store) UpdateMyDetails(ctx context.Context, employeeNo string, in map[s
 // RaiseGrievance files a grievance where HR's Grievances list reads them. It
 // goes to HR and not to the person's manager.
 func (s *Store) RaiseGrievance(ctx context.Context, employeeNo, category, text string) error {
+	_, err := s.recordGrievance(ctx, employeeNo, category, text, "")
+	return err
+}
+
+// RecordGrievance is HR writing down a grievance somebody raised in person or
+// on paper; it carries who wrote it down.
+func (s *Store) RecordGrievance(ctx context.Context, employeeNo, category, text, recordedBy string) (string, error) {
+	return s.recordGrievance(ctx, employeeNo, category, text, recordedBy)
+}
+
+func (s *Store) recordGrievance(ctx context.Context, employeeNo, category, text, recordedBy string) (string, error) {
 	text = strings.TrimSpace(text)
 	if text == "" || len(text) > 20000 ||
 		!oneOf(category, "Pay", "Working conditions", "Harassment", "Discrimination", "Management", "Other") {
-		return ErrBadInput
+		return "", ErrBadInput
 	}
-	return s.inTx(ctx, func(tx pgx.Tx) error {
+	var ref string
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		p, err := findStaffer(ctx, tx, employeeNo)
 		if err != nil {
 			return err
 		}
-		ref, err := nextRef(ctx, tx, "GRV")
-		if err != nil {
+		if ref, err = nextRef(ctx, tx, "GRV"); err != nil {
 			return err
 		}
-		data, err := json.Marshal(map[string]string{"_entity": "grievances", "reference": ref, "employee": p.name, "employeeNo": p.no,
-			"category": category, "raisedOn": todayHR().Format(dayLayout), "status": "Open", "description": text})
+		row := map[string]string{"_entity": "grievances", "reference": ref, "employee": p.name, "employeeNo": p.no,
+			"category": category, "raisedOn": todayHR().Format(dayLayout), "status": "Open", "description": text}
+		if recordedBy != "" {
+			row["recordedBy"] = recordedBy
+		}
+		data, err := json.Marshal(row)
 		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO erp_hr_module_records (module, status, data) VALUES ('helpdesk', 'Open', $1)`, data)
 		return err
 	})
+	return ref, err
 }
 
 func (s *Store) MyGrievances(ctx context.Context, employeeNo string) (json.RawMessage, error) {
@@ -140,4 +159,91 @@ func (s *Store) AssignTraining(ctx context.Context, courseCode string, employeeN
 		return 0, refuse("they are already booked on this course")
 	}
 	return booked, err
+}
+
+// NextPayDay is the next pay day on or after today under HR's pay-day
+// setting, as yyyy-mm-dd; empty while HR has not set one.
+func (s *Store) NextPayDay(ctx context.Context) (string, error) {
+	set, err := s.HRSettings(ctx)
+	if err != nil || set.PayDay == "" {
+		return "", err
+	}
+	today := todayHR()
+	from := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, time.UTC)
+	holidays, err := s.Holidays(ctx, from.AddDate(0, -1, 0), from.AddDate(0, 3, 0))
+	if err != nil {
+		return "", err
+	}
+	ww := s.workingWeek()
+	off := func(d time.Time) bool {
+		_, holiday := holidays[d.Format("2006-01-02")]
+		return !ww[d.Weekday()] || holiday
+	}
+	for m := 0; m < 2; m++ {
+		d := payDayIn(from.AddDate(0, m, 0), set.PayDay, off)
+		if !d.Before(time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)) {
+			return d.Format("2006-01-02"), nil
+		}
+	}
+	return "", nil
+}
+
+// payDayIn is the pay day in the month starting on first: the set day (or the
+// month's last day), moved back past days off.
+func payDayIn(first time.Time, rule string, off func(time.Time) bool) time.Time {
+	last := first.AddDate(0, 1, -1)
+	d := last
+	if n, err := strconv.Atoi(rule); err == nil && n < last.Day() {
+		d = first.AddDate(0, 0, n-1)
+	}
+	for i := 0; i < 14 && off(d); i++ {
+		d = d.AddDate(0, 0, -1)
+	}
+	return d
+}
+
+// MyDocumentsMissing is what the caller's staff file still lacks, checked as
+// the HR app checks every file.
+func (s *Store) MyDocumentsMissing(ctx context.Context, employeeNo string) ([]string, error) {
+	emp, err := s.GetEmployee(ctx, employeeNo)
+	if err != nil {
+		return nil, err
+	}
+	has := func(keys ...string) bool {
+		for _, k := range keys {
+			if v, ok := emp.Attrs[k]; ok && strings.TrimSpace(fmt.Sprint(v)) != "" && v != nil {
+				return true
+			}
+		}
+		return false
+	}
+	var contract bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM erp_hr_module_records
+		WHERE module = 'contracts' AND COALESCE(data->>'status', '') !~* '(cancel|void)'
+		  AND lower(trim(COALESCE(NULLIF(data->>'employeeCode', ''), NULLIF(data->>'employee', ''), data->>'employeeName', ''))) IN (lower($1), lower($2)))`,
+		emp.EmployeeNo, strings.TrimSpace(emp.FirstName+" "+emp.LastName)).Scan(&contract); err != nil {
+		return nil, err
+	}
+	phone := emp.Phone != nil && strings.TrimSpace(*emp.Phone) != ""
+	out := []string{}
+	for _, item := range []struct {
+		label string
+		done  bool
+	}{
+		{"Photo", has("photo")},
+		{"Contract or signed document", contract || has("attachments")},
+		{"Start date", emp.HireDate != nil},
+		{"Phone", phone || has("phone")},
+		{"National ID", has("nationalId")},
+		{"TIN", has("tin")},
+		{"NSSF number", has("nssfNumber")},
+		{"Emergency contact", has("emergencyContact", "emergencyPhone")},
+		{"Next of kin", has("nextOfKin")},
+		{"Bank details", has("accountNumber", "bankAccount")},
+	} {
+		if !item.done {
+			out = append(out, item.label)
+		}
+	}
+	return out, nil
 }
