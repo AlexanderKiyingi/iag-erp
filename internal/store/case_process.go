@@ -164,6 +164,14 @@ func (s *Store) Suspend(ctx context.Context, caseID uuid.UUID, in SuspendInput, 
 		if err != nil {
 			return err
 		}
+		var ranOut *time.Time
+		if err := tx.QueryRow(ctx, `SELECT max(ends_on) FROM erp_suspensions WHERE employee_id = $1 AND outcome = '' AND ends_on < $2`, person, todayHR()).Scan(&ranOut); err != nil {
+			return err
+		}
+		if ranOut != nil {
+			// Ending it decides pay for the time away, so a person does it.
+			return refuse("%s's last suspension ran out on %s and was never ended; end it first", name, dayText(*ranOut))
+		}
 		tag, err := tx.Exec(ctx, `INSERT INTO erp_suspensions (case_id, employee_id, starts_on, ends_on, pay_percent, reason, set_by_employee_no)
 			VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`, caseID, person, from, to, in.PayPercent, in.Reason, actor)
 		if err != nil {
@@ -175,7 +183,7 @@ func (s *Store) Suspend(ctx context.Context, caseID uuid.UUID, in SuspendInput, 
 		if err := notice(ctx, tx, &person, "You are suspended from "+dayText(from)+" to "+dayText(to), "/me"); err != nil {
 			return err
 		}
-		return notice(ctx, tx, manager, name+" will be away from "+dayText(from)+". Please arrange cover", "/shifts")
+		return notice(ctx, tx, manager, name+" will be away from "+dayText(from)+". Please arrange cover", "/roster")
 	})
 }
 
@@ -325,7 +333,9 @@ func (s *Store) ProposeDismissal(ctx context.Context, caseID uuid.UUID, in Dismi
 
 // DecideDismissal approves it, which sets the last day, or sends it back. The
 // person it is about and whoever proposed it cannot be the one to decide.
-func (s *Store) DecideDismissal(ctx context.Context, id uuid.UUID, approve bool, note, actor string) error {
+// successor names who takes over the person's reports when their own
+// manager cannot (none, or gone); empty lets their manager take over.
+func (s *Store) DecideDismissal(ctx context.Context, id uuid.UUID, approve bool, note, successor, actor string) error {
 	note = strings.TrimSpace(note)
 	if actor == "" {
 		return ErrForbidden
@@ -337,9 +347,10 @@ func (s *Store) DecideDismissal(ctx context.Context, id uuid.UUID, approve bool,
 		var no, proposedBy string
 		var summary, payNotice, noRehire bool
 		var lastDay time.Time
-		err := tx.QueryRow(ctx, `SELECT e.employee_no, ds.proposed_by_employee_no, ds.summary, ds.pay_notice, ds.do_not_rehire, ds.last_day
+		var hired *time.Time
+		err := tx.QueryRow(ctx, `SELECT e.employee_no, ds.proposed_by_employee_no, ds.summary, ds.pay_notice, ds.do_not_rehire, ds.last_day, e.hire_date
 			FROM erp_dismissals ds JOIN erp_disciplinary_cases dc ON dc.id = ds.case_id JOIN erp_employees e ON e.id = dc.employee_id
-			WHERE ds.id = $1 AND ds.status = 'proposed' FOR UPDATE OF ds`, id).Scan(&no, &proposedBy, &summary, &payNotice, &noRehire, &lastDay)
+			WHERE ds.id = $1 AND ds.status = 'proposed' FOR UPDATE OF ds`, id).Scan(&no, &proposedBy, &summary, &payNotice, &noRehire, &lastDay, &hired)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return refuse("this dismissal is not waiting for a decision")
 		}
@@ -358,6 +369,13 @@ func (s *Store) DecideDismissal(ctx context.Context, id uuid.UUID, approve bool,
 			if lastDay.Before(todayHR()) {
 				return refuse("the last day has passed; send it back for a new one")
 			}
+			// Notice runs from when the person is told, which is now, not
+			// from when the dismissal was proposed.
+			if !summary && !payNotice && hired != nil {
+				if least := NoticePeriod(todayHR(), *hired); lastDay.Before(least) {
+					return refuse("told today, their notice runs to %s; send it back for a later last day or paid notice", dayText(least))
+				}
+			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE erp_dismissals SET status = $2, decided_by_employee_no = $3, decision_note = $4, decided_on = $5, updated_at = NOW()
 			WHERE id = $1`, id, status, actor, note, todayHR()); err != nil {
@@ -366,7 +384,7 @@ func (s *Store) DecideDismissal(ctx context.Context, id uuid.UUID, approve bool,
 		if !approve {
 			return nil
 		}
-		return s.planExit(ctx, tx, no, ExitInput{LastDay: lastDay.Format(dayLayout), Reason: "Dismissal", PayNotice: payNotice, DoNotRehire: noRehire}, actor)
+		return s.planExit(ctx, tx, no, ExitInput{LastDay: lastDay.Format(dayLayout), Reason: "Dismissal", PayNotice: payNotice, DoNotRehire: noRehire, SuccessorNo: successor}, actor)
 	})
 	if err != nil {
 		return err

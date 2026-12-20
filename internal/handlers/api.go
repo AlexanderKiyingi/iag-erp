@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"github.com/jackc/pgx/v5/pgconn"
 	"log"
 	"net/http"
 	"strings"
@@ -40,7 +41,20 @@ func (a *API) Ready(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ready", "database": true})
 }
 
+// tooLarge is Postgres refusing a number that does not fit its column.
+func tooLarge(c *gin.Context, err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22003" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a number is too large", "code": "too_large"})
+		return true
+	}
+	return false
+}
+
 func writeStoreError(c *gin.Context, err error) {
+	if tooLarge(c, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})

@@ -173,6 +173,16 @@ func (s *Store) planExit(ctx context.Context, tx pgx.Tx, employeeNo string, in E
 	if p.hiredOn != nil && day.Before(*p.hiredOn) {
 		return refuse("the last day is before the start date")
 	}
+	if in.Reason != "Dismissal" {
+		var dismissed bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM erp_dismissals ds JOIN erp_disciplinary_cases dc ON dc.id = ds.case_id
+			WHERE dc.employee_id = $1 AND ds.status = 'approved')`, p.id).Scan(&dismissed); err != nil {
+			return err
+		}
+		if dismissed {
+			return refuse("%s's dismissal was approved; their last day comes from it", p.name)
+		}
+	}
 	var successor *uuid.UUID
 	if p.isManager {
 		next := in.SuccessorNo
@@ -248,6 +258,7 @@ func (s *Store) ApplyExits(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var failed error
 	for _, id := range due {
 		var no string
 		err := s.inTx(ctx, func(tx pgx.Tx) error {
@@ -281,11 +292,14 @@ func (s *Store) ApplyExits(ctx context.Context) error {
 			continue
 		}
 		if err != nil {
-			return err
+			// Keep going: one exit that will not apply must not hold back
+			// everybody else's. The error still reaches the caller.
+			failed = errors.Join(failed, err)
+			continue
 		}
 		if emp, err := s.GetEmployee(ctx, no); err == nil {
 			s.emitEmployeeUpdated(ctx, emp)
 		}
 	}
-	return nil
+	return failed
 }
