@@ -168,10 +168,10 @@ func TestNobodyHandlesTheirOwnCase(t *testing.T) {
 	hidden("under investigation")
 
 	// Once told, they see that and no more.
-	expect("calling a hearing", "M", "POST", advance, `{"to":"hearing_scheduled","hearing_on":"2026-12-28","outcome":"final_warning","sanction_notes":"SECRET sanction","note":"SECRET note"}`, 200, "")
+	expect("calling a hearing", "M", "POST", advance, `{"to":"hearing_scheduled","hearing_on":"2026-12-18","outcome":"final_warning","sanction_notes":"SECRET sanction","note":"SECRET note"}`, 200, "")
 	for _, who := range []string{"E", "admin"} {
 		_, list := do(who, "GET", "/cases?employee_no="+prefix+"E", "")
-		for where, got := range map[string]string{"page": expect(who+" after notice", who, "GET", one, "", 200, "2026-12-28"), "list": list} {
+		for where, got := range map[string]string{"page": expect(who+" after notice", who, "GET", one, "", 200, "2026-12-18"), "list": list} {
 			if !strings.Contains(got, opened.CaseNo) || !strings.Contains(got, `"about_you":true`) {
 				t.Errorf("%s %s: their own case is missing: %s", who, where, got)
 			}

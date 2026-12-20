@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/alvor-technologies/iag-platform-go/middleware"
 	"github.com/gin-gonic/gin"
@@ -48,7 +49,8 @@ func writeStoreError(c *gin.Context, err error) {
 		// running; let it finish"); a bare one has nothing more to say.
 		msg := "conflict"
 		if err != store.ErrConflict {
-			msg = err.Error()
+			// The reason alone: it is shown to whoever asked.
+			msg = strings.TrimPrefix(err.Error(), "conflict: ")
 		}
 		c.JSON(http.StatusConflict, gin.H{"error": msg})
 	case errors.Is(err, store.ErrForbidden):

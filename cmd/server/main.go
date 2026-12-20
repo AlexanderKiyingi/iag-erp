@@ -128,6 +128,14 @@ func main() {
 		ClientID: cfg.KafkaClientID,
 		Topic:    cfg.KafkaNotificationsTopic,
 	})}
+	go hourly(ctx, func(ctx context.Context) {
+		if err := st.ApplyExits(ctx); err != nil {
+			log.Printf("closing the records of people who left: %v", err)
+		}
+		if err := st.SendDueReports(ctx, api.Notify, cfg.HRAppURL); err != nil {
+			log.Printf("sending scheduled reports: %v", err)
+		}
+	})
 	router := handlers.NewRouter(handlers.RouterDeps{
 		API:            api,
 		Audit:          auditStore,
@@ -184,6 +192,23 @@ func refreshJWKSWithRetry(ctx context.Context, v *authclient.Verifier) error {
 		}
 	}
 	return err
+}
+
+// hourly runs the day's chores at start and then every hour. Each row is claimed
+// in the database, so it does not matter how many instances do this.
+func hourly(ctx context.Context, do func(context.Context)) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		c, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		do(c)
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func jwksRefreshLoop(v *authclient.Verifier) {

@@ -180,6 +180,88 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/training/enrolments", appmw.RequirePermission("erp.change_training"), api.Enrol)
 		v1.PATCH("/training/enrolments/:id", appmw.RequirePermission("erp.change_training"), api.UpdateEnrolment)
 
+		// Staff requests: trips, claims, advances, loans and letters. No permission
+		// of their own: everybody asks, a manager decides without any HR grant, and
+		// the store works out who may read, decide and pay each one.
+		v1.GET("/hr-settings", api.GetHRSettings)
+		v1.PATCH("/hr-settings", appmw.RequirePermission("erp.change_hr_records"), api.SaveHRSettings)
+		v1.GET("/staff-requests", api.ListStaffRequests)
+		v1.POST("/staff-requests", api.CreateStaffRequest)
+		v1.GET("/staff-requests/:id", api.GetStaffRequest)
+		v1.GET("/staff-requests/:id/receipt", api.StaffRequestReceipt)
+		v1.POST("/staff-requests/:id/:action", api.ActOnStaffRequest)
+		v1.GET("/payment-vouchers", appmw.RequirePermission("erp.post_payroll"), api.ListVouchers)
+		v1.GET("/payment-vouchers/:id", appmw.RequirePermission("erp.post_payroll"), api.GetVoucher)
+		v1.POST("/payment-vouchers", appmw.RequirePermission("erp.post_payroll"), api.PayStaffRequests)
+
+		// The roster. A manager plans their own team, HR everybody.
+		v1.GET("/roster", api.GetRoster)
+		v1.POST("/roster/:action", api.ChangeRoster)
+
+		// Casual workers.
+		v1.GET("/casuals", appmw.RequirePermission("erp.view_hr_records"), api.ListCasuals)
+		v1.POST("/casuals", appmw.RequirePermission("erp.change_hr_records"), api.SaveCasual)
+		v1.PATCH("/casuals/:id", appmw.RequirePermission("erp.change_hr_records"), api.SaveCasual)
+		v1.POST("/casuals/:id/:action", appmw.RequirePermission("erp.change_hr_records"), api.ActOnCasual)
+		v1.GET("/casual-days", appmw.RequirePermission("erp.view_hr_records"), api.CasualDays)
+		v1.GET("/casual-sheet", appmw.RequirePermission("erp.view_hr_records"), api.CasualSheet)
+		v1.POST("/casual-sheet", appmw.RequirePermission("erp.change_hr_records"), api.SaveCasualSheet)
+		v1.POST("/casual-sheet/approve", appmw.RequirePermission("erp.change_hr_records"), api.ApproveCasualSheet)
+		v1.GET("/casual-wages", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll"), api.CasualWages)
+		v1.POST("/casual-wages/pay", appmw.RequirePermission("erp.post_payroll"), api.PayCasualWages)
+
+		// Contracts and leaving.
+		v1.GET("/exits", appmw.RequirePermission("erp.view_employee"), api.ListExits)
+		v1.POST("/employees/:employee_no/employment", appmw.RequirePermission("erp.change_employee"), api.ChangeEmployment)
+		v1.GET("/employees/:employee_no/employment", appmw.RequirePermission("erp.view_employee"), api.EmploymentHistory)
+		v1.POST("/employees/:employee_no/exit", appmw.RequirePermission("erp.change_employee"), api.PlanExit)
+		v1.DELETE("/employees/:employee_no/exit", appmw.RequirePermission("erp.change_employee"), api.CancelExit)
+
+		// Around a disciplinary case.
+		v1.POST("/disciplinary/cases/:id/notice", appmw.RequirePermission("erp.change_disciplinary"), api.SendCaseNotice)
+		v1.POST("/disciplinary/cases/:id/reply", appmw.RequirePermission("erp.change_disciplinary"), api.RecordCaseReply)
+		v1.POST("/disciplinary/cases/:id/suspend", appmw.RequirePermission("erp.change_disciplinary"), api.SuspendOnCase)
+		v1.POST("/disciplinary/cases/:id/dismissal", appmw.RequirePermission("erp.change_disciplinary"), api.ProposeDismissal)
+		v1.GET("/disciplinary/suspensions", appmw.RequirePermission("erp.view_disciplinary"), api.ListSuspensions)
+		v1.POST("/disciplinary/suspensions/:id/end", appmw.RequirePermission("erp.change_disciplinary"), api.EndSuspension)
+		v1.GET("/disciplinary/dismissals", appmw.RequireAnyPermission("erp.view_disciplinary", "erp.approve_payroll"), api.ListDismissals)
+		v1.POST("/disciplinary/dismissals/:id/decide", appmw.RequirePermission("erp.approve_payroll"), api.DecideDismissal)
+
+		// Safety and items issued to staff.
+		v1.GET("/safety/incidents", appmw.RequirePermission("erp.view_hr_records"), api.ListIncidents)
+		v1.POST("/safety/incidents/:id/close", appmw.RequirePermission("erp.change_hr_records"), api.CloseIncident)
+		v1.GET("/safety/medicals", appmw.RequirePermission("erp.view_hr_records"), api.ListMedicals)
+		v1.POST("/safety/medicals", appmw.RequirePermission("erp.change_hr_records"), api.RecordMedical)
+		v1.GET("/staff-items", appmw.RequirePermission("erp.view_hr_records"), api.ListItems)
+		v1.POST("/staff-items", appmw.RequirePermission("erp.change_hr_records"), api.SaveItem)
+		v1.PATCH("/staff-items/:id", appmw.RequirePermission("erp.change_hr_records"), api.SaveItem)
+		v1.GET("/staff-items/:id/history", appmw.RequirePermission("erp.view_hr_records"), api.ItemHistory)
+		v1.POST("/staff-items/:id/issue", appmw.RequirePermission("erp.change_hr_records"), api.IssueItem)
+		v1.POST("/staff-items/:id/return", appmw.RequirePermission("erp.change_hr_records"), api.ReturnItem)
+
+		// Interviews and offers.
+		v1.GET("/recruitment/applications/:id/detail", appmw.RequirePermission("erp.view_recruitment"), api.ApplicationDetail)
+		v1.POST("/recruitment/applications/:id/interviews", appmw.RequirePermission("erp.change_recruitment"), api.ScheduleInterview)
+		v1.PATCH("/recruitment/interviews/:id", appmw.RequirePermission("erp.change_recruitment"), api.ScoreInterview)
+		v1.POST("/recruitment/applications/:id/offer", appmw.RequirePermission("erp.change_recruitment"), api.SaveOffer)
+		v1.POST("/recruitment/applications/:id/restore", appmw.RequirePermission("erp.change_recruitment"), api.RestoreApplication)
+
+		v1.POST("/training/assign", appmw.RequirePermission("erp.change_training"), api.AssignTraining)
+
+		// Everybody's own.
+		v1.GET("/me/desk", api.MyDesk)
+		v1.POST("/me/notices/read", api.ReadMyNotices)
+		v1.PATCH("/me/details", api.UpdateMyDetails)
+		v1.POST("/me/cases/:id/reply", api.ReplyToMyCase)
+		v1.POST("/me/grievances", api.RaiseGrievance)
+		v1.POST("/me/incidents", api.ReportIncident)
+		v1.GET("/me/reports", api.ListSavedReports)
+		v1.POST("/me/reports", api.SaveReport)
+		v1.PATCH("/me/reports/:id", api.SaveReport)
+		v1.DELETE("/me/reports/:id", api.DeleteSavedReport)
+		v1.POST("/me/report-schedules", api.ScheduleReport)
+		v1.DELETE("/me/report-schedules/:id", api.DeleteReportSchedule)
+
 		// The generic JSONB module store. Still serves the modules that have
 		// not been promoted to a schema (shifts, helpdesk, documents, assets,
 		// settings) and stays in place for the promoted ones so no frontend
@@ -201,10 +283,10 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			v1.GET("/payroll/runs/:id", appmw.RequirePermission("erp.view_payroll"), api.GetPayrollRun)
 			v1.GET("/payroll/runs/:id/payslips", appmw.RequirePermission("erp.view_payroll"), api.ListPayslips)
 			v1.POST("/payroll/runs", appmw.RequirePermission("erp.run_payroll"), api.CreatePayrollRun)
-		// Inside the PayrollEnabled group on purpose: the flag also gates listing,
-		// approving and posting, so a run that could be created but never read,
-		// approved or posted would be a write-only hole.
-		v1.POST("/payroll/external-runs", appmw.RequirePermission("erp.run_payroll"), api.RecordExternalPayrollRun)
+			// Inside the PayrollEnabled group on purpose: the flag also gates listing,
+			// approving and posting, so a run that could be created but never read,
+			// approved or posted would be a write-only hole.
+			v1.POST("/payroll/external-runs", appmw.RequirePermission("erp.run_payroll"), api.RecordExternalPayrollRun)
 			v1.POST("/payroll/runs/:id/cancel", appmw.RequirePermission("erp.run_payroll"), api.CancelPayrollRun)
 			// Approving and posting are separate permissions from running,
 			// because separation of duties enforced only inside one grant is

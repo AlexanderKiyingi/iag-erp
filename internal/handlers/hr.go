@@ -395,6 +395,15 @@ func (a *API) ClockIn(c *gin.Context) {
 	if !a.requireSelfOrUnrestricted(c, body.EmployeeNo) {
 		return
 	}
+	suspended, err := a.Store.IsSuspended(c.Request.Context(), body.EmployeeNo)
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	if suspended {
+		c.JSON(http.StatusConflict, gin.H{"error": "this person is suspended and cannot clock in", "code": "suspended"})
+		return
+	}
 	item, err := a.Store.ClockIn(c.Request.Context(), body.EmployeeNo)
 	if err != nil {
 		writeStoreError(c, err)
