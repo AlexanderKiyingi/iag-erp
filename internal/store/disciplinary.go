@@ -44,6 +44,8 @@ type DisciplinaryCase struct {
 	CreatedAt      time.Time   `json:"created_at"`
 	UpdatedAt      time.Time   `json:"updated_at"`
 	Events         []CaseEvent `json:"events,omitempty"`
+	// AboutYou marks a case about whoever asked, cut down to what they were told.
+	AboutYou bool `json:"about_you,omitempty"`
 }
 
 type CaseEvent struct {
@@ -138,7 +140,8 @@ func (s *Store) GetCase(ctx context.Context, id uuid.UUID) (*DisciplinaryCase, e
 	return c, nil
 }
 
-func (s *Store) ListCases(ctx context.Context, employeeNo, status string, restrictTo []string, limit, offset int) ([]DisciplinaryCase, error) {
+// ListCases lists cases as viewerNo may see them; see GetCaseFor.
+func (s *Store) ListCases(ctx context.Context, employeeNo, status string, restrictTo []string, viewerNo string, limit, offset int) ([]DisciplinaryCase, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -153,6 +156,11 @@ func (s *Store) ListCases(ctx context.Context, employeeNo, status string, restri
 	if employeeNo != "" {
 		q += ` AND e.employee_no = $` + itoa(n)
 		args = append(args, employeeNo)
+		n++
+	}
+	if viewerNo != "" {
+		q += ` AND (e.employee_no <> $` + itoa(n) + ` OR ` + caseTold + `)`
+		args = append(args, viewerNo)
 		n++
 	}
 	if status != "" {
@@ -178,6 +186,9 @@ func (s *Store) ListCases(ctx context.Context, employeeNo, status string, restri
 		c, err := scanCase(rows)
 		if err != nil {
 			return nil, err
+		}
+		if viewerNo != "" && c.EmployeeNo == viewerNo {
+			*c = c.forSubject()
 		}
 		out = append(out, *c)
 	}
@@ -207,6 +218,11 @@ func (s *Store) AdvanceCase(ctx context.Context, id uuid.UUID, in AdvanceCaseInp
 	}
 	if existing.Status == in.To {
 		return existing, nil
+	}
+
+	if inv := strings.TrimSpace(in.InvestigatorNo); inv != "" &&
+		(strings.EqualFold(inv, existing.EmployeeNo) || strings.EqualFold(inv, existing.EmployeeName)) {
+		return nil, ErrSubjectInvestigates
 	}
 
 	var hearingOn, appealDeadline *time.Time

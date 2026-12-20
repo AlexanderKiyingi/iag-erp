@@ -1,17 +1,10 @@
 // Command migrate applies the ERP schema migrations out of band.
 //
-// The service refuses to auto-migrate in production: config.Validate rejects
-// AUTO_MIGRATE=true when ENVIRONMENT=production, on the principle that a schema
-// change should be a deliberate act rather than a side effect of a deploy. That
-// principle is sound but it was incomplete - there was no out-of-band path, so
-// production had no way to apply a migration at all, and migrations sat in the
-// repo looking deployed while never running.
-//
-// This is that path. It shares the runner, the embedded .sql files and the
-// ledger with the in-process path, so running it is equivalent to a dev boot
-// with AUTO_MIGRATE=true: the same versions, the same erp.schema_migrations
-// rows, the same advisory lock, so it is safe to run while the service is up
-// and safe to run twice concurrently.
+// The server refuses AUTO_MIGRATE=true when ENVIRONMENT=production, so the image
+// runs this first (scripts/docker-entrypoint.sh). It can also be run by hand. It
+// shares the runner, the embedded .sql files, the erp.schema_migrations ledger
+// and the advisory lock with the in-process path, so it is safe to run while the
+// service is up and safe to run twice concurrently.
 //
 // migrate.Up reports only an error, not which versions it applied, so this
 // reads the ledger either side of the run and prints the difference - an

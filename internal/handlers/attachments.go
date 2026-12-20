@@ -76,6 +76,10 @@ func (a *API) UploadAttachments(c *gin.Context) {
 		return
 	}
 
+	if !a.requireCaseUpload(c, body.Module, body.Entity, body.RecordID) {
+		return
+	}
+
 	uploader := a.resolveCallerEmployeeNo(c)
 	out := make([]gin.H, 0, len(body.Files))
 	for _, f := range body.Files {
@@ -119,8 +123,12 @@ func (a *API) UploadAttachments(c *gin.Context) {
 }
 
 func (a *API) ListAttachments(c *gin.Context) {
+	view, ok := a.caseFiles(c, permViewCases)
+	if !ok {
+		return
+	}
 	items, err := a.Store.ListAttachments(c.Request.Context(),
-		c.Query("module"), c.Query("entity"), c.Query("record_id"))
+		c.Query("module"), c.Query("entity"), c.Query("record_id"), view)
 	if err != nil {
 		writeStoreError(c, err)
 		return
@@ -132,6 +140,9 @@ func (a *API) DownloadAttachment(c *gin.Context) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	if !a.requireFile(c, id, permViewCases) {
 		return
 	}
 	file, err := a.Store.GetAttachment(c.Request.Context(), id)
@@ -152,6 +163,9 @@ func (a *API) DeleteAttachment(c *gin.Context) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	if !a.requireFile(c, id, permChangeCases) {
 		return
 	}
 	if err := a.Store.DeleteAttachment(c.Request.Context(), id); err != nil {

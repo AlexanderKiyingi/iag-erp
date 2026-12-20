@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -257,4 +258,18 @@ func scanRosterRows(rows pgx.Rows) ([]DepartmentRosterRow, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// UnlinkedEmployeeNoByEmail finds the one working person with this email whose
+// record has no login on it yet. Two people sharing an address match nobody.
+func (s *Store) UnlinkedEmployeeNoByEmail(ctx context.Context, email string) (string, error) {
+	var no string
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(MIN(e.employee_no), '') FROM erp_employees e
+		WHERE LOWER(TRIM(e.email)) = LOWER(TRIM($1)) AND e.user_id IS NULL AND `+workingStaff+`
+		HAVING COUNT(*) = 1`, email).Scan(&no)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return no, err
 }

@@ -9,9 +9,12 @@ import (
 	"iag-erp/backend/internal/store"
 )
 
-func hrModuleItems(records []store.HRModuleRecord) []map[string]string {
+func hrModuleItems(c *gin.Context, records []store.HRModuleRecord) []map[string]string {
 	out := make([]map[string]string, 0, len(records))
 	for _, r := range records {
+		if namesCaller(c, r) {
+			continue
+		}
 		out = append(out, r.FrontendShape())
 	}
 	return out
@@ -31,7 +34,7 @@ func (a *API) ListHRModuleRecords(c *gin.Context) {
 		writeStoreError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": hrModuleItems(items)})
+	c.JSON(http.StatusOK, gin.H{"items": hrModuleItems(c, items)})
 }
 
 func (a *API) GetHRModuleRecord(c *gin.Context) {
@@ -42,6 +45,9 @@ func (a *API) GetHRModuleRecord(c *gin.Context) {
 		return
 	}
 	item, err := a.Store.GetHRModuleRecord(c.Request.Context(), module, id)
+	if err == nil && namesCaller(c, *item) {
+		err = store.ErrNotFound
+	}
 	if err != nil {
 		writeStoreError(c, err)
 		return

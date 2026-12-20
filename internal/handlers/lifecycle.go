@@ -46,6 +46,11 @@ func writeLifecycleError(c *gin.Context, err error) {
 			"error": "a dismissal requires a hearing to have been held",
 			"code":  "hearing_required",
 		})
+	case errors.Is(err, store.ErrSubjectInvestigates):
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "the person a case is about cannot investigate it",
+			"code":  "subject_investigates",
+		})
 	default:
 		writeStoreError(c, err)
 	}
@@ -172,6 +177,7 @@ func (a *API) CreateApplication(c *gin.Context) {
 		Source        string `json:"source"`
 		CVRef         string `json:"cv_ref"`
 		Notes         string `json:"notes"`
+		Rating        *int   `json:"rating"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -190,7 +196,7 @@ func (a *API) CreateApplication(c *gin.Context) {
 		writeStoreError(c, err)
 		return
 	}
-	app, err := a.Store.CreateApplication(ctx, requisitionID, candidate.ID)
+	app, err := a.Store.CreateApplication(ctx, requisitionID, candidate.ID, body.Source, body.Rating)
 	if err != nil {
 		writeLifecycleError(c, err)
 		return
@@ -469,9 +475,8 @@ func (a *API) OpenReview(c *gin.Context) {
 	c.JSON(http.StatusCreated, item)
 }
 
-// AdvanceReview enforces the one rule the workflow exists for: only the
-// employee acknowledges their own review. A manager clicking "acknowledged" on
-// the employee's behalf turns the record into a claim nobody made.
+// AdvanceReview moves a review along. Acknowledging one is the employee's
+// signature, so that goes through SignReview's rules.
 func (a *API) AdvanceReview(c *gin.Context) {
 	id, ok := parseID(c, "id")
 	if !ok {
@@ -492,17 +497,8 @@ func (a *API) AdvanceReview(c *gin.Context) {
 		return
 	}
 	if body.To == "acknowledged" {
-		sc, ok := a.requireScope(c)
-		if !ok {
-			return
-		}
-		if !sc.IsSelf(existing.EmployeeNo) {
-			c.JSON(http.StatusForbidden, gin.H{
-				"error": "only the employee may acknowledge their own review",
-				"code":  "acknowledge_self_only",
-			})
-			return
-		}
+		a.signReview(c, id, store.PartyEmployee, body.SelfComments)
+		return
 	}
 
 	item, err := a.Store.AdvanceReview(c.Request.Context(), id, body)
@@ -580,8 +576,12 @@ func (a *API) ListCases(c *gin.Context) {
 	if !ok {
 		return
 	}
+	me, ok := a.caseCaller(c)
+	if !ok {
+		return
+	}
 	items, err := a.Store.ListCases(c.Request.Context(), c.Query("employee_no"),
-		c.Query("status"), sc.Filter(),
+		c.Query("status"), sc.Filter(), me,
 		queryInt(c, "limit", 50), queryInt(c, "offset", 0))
 	if err != nil {
 		writeStoreError(c, err)
@@ -595,7 +595,11 @@ func (a *API) GetCase(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := a.Store.GetCase(c.Request.Context(), id)
+	me, ok := a.caseCaller(c)
+	if !ok {
+		return
+	}
+	item, err := a.Store.GetCaseFor(c.Request.Context(), id, me)
 	if err != nil {
 		writeStoreError(c, err)
 		return
@@ -612,10 +616,18 @@ func (a *API) OpenCase(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	me, ok := a.caseCaller(c)
+	if !ok {
+		return
+	}
+	if sameStaff(me, body.EmployeeNo) {
+		refuseOwnCase(c)
+		return
+	}
 	if !a.requireEmployeeInScope(c, body.EmployeeNo) {
 		return
 	}
-	item, err := a.Store.OpenCase(c.Request.Context(), body, a.resolveCallerEmployeeNo(c))
+	item, err := a.Store.OpenCase(c.Request.Context(), body, me)
 	if err != nil {
 		writeStoreError(c, err)
 		return
@@ -639,15 +651,16 @@ func (a *API) AdvanceCase(c *gin.Context) {
 		return
 	}
 	// Nobody investigates, hears or decides their own case.
-	sc, ok := a.requireScope(c)
+	me, ok := a.caseCaller(c)
 	if !ok {
 		return
 	}
-	if sc.IsSelf(existing.EmployeeNo) {
-		c.JSON(http.StatusForbidden, gin.H{
-			"error": "you cannot act on a disciplinary case about yourself",
-			"code":  "self_case",
-		})
+	if sameStaff(me, existing.EmployeeNo) {
+		refuseOwnCase(c)
+		return
+	}
+	sc, ok := a.requireScope(c)
+	if !ok {
 		return
 	}
 	if !sc.Allows(existing.EmployeeNo) {
@@ -655,7 +668,7 @@ func (a *API) AdvanceCase(c *gin.Context) {
 		return
 	}
 
-	item, err := a.Store.AdvanceCase(c.Request.Context(), id, body, a.resolveCallerEmployeeNo(c))
+	item, err := a.Store.AdvanceCase(c.Request.Context(), id, body, me)
 	if err != nil {
 		writeLifecycleError(c, err)
 		return
