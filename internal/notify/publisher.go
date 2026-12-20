@@ -15,6 +15,8 @@ const (
 	TemplateBirthdayEmployee = "erp.birthday.employee"
 	TemplateBirthdayManager  = "erp.birthday.manager"
 	TemplateBirthdayHR       = "erp.birthday.hr"
+	// TemplateAlert is a plain Title and Body.
+	TemplateAlert = "erp.alert"
 )
 
 type Publisher struct {

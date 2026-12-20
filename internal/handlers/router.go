@@ -115,6 +115,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/recruitment/applications/:id", appmw.RequirePermission("erp.view_recruitment"), api.GetApplication)
 		v1.POST("/recruitment/applications", appmw.RequirePermission("erp.change_recruitment"), api.CreateApplication)
 		v1.POST("/recruitment/applications/:id/advance", appmw.RequirePermission("erp.change_recruitment"), api.AdvanceApplication)
+		v1.PATCH("/recruitment/applications/:id", appmw.RequirePermission("erp.change_recruitment"), api.UpdateApplication)
 		// Hiring writes to the roster, so it needs the employee grant too.
 		v1.POST("/recruitment/applications/:id/hire", appmw.RequirePermission("erp.change_employee"), api.HireApplicant)
 
@@ -141,6 +142,29 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/performance/goals", appmw.RequirePermission("erp.change_performance"), api.CreateGoal)
 		v1.PATCH("/performance/goals/:id", appmw.RequirePermission("erp.change_performance"), api.UpdateGoal)
 
+		v1.GET("/performance/kpis", appmw.RequirePermission("erp.view_performance"), api.ListKPIs)
+		v1.POST("/performance/kpis", appmw.RequirePermission("erp.change_performance"), api.CreateKPI)
+		v1.PATCH("/performance/kpis/:id", appmw.RequirePermission("erp.change_performance"), api.UpdateKPI)
+		v1.POST("/performance/kpis/:id/readings", appmw.RequirePermission("erp.change_performance"), api.RecordKPIReading)
+		v1.POST("/performance/reviews/:id/remind", appmw.RequirePermission("erp.change_performance"), api.RemindReview)
+		// No permission of its own: an employee signs their own review whatever
+		// their role. The handler decides who may sign as whom.
+		v1.POST("/performance/reviews/:id/sign", api.SignReview)
+
+		// Policies. HR keeps them; everybody signs through /me.
+		v1.GET("/policies", appmw.RequirePermission("erp.view_hr_records"), api.ListPolicies)
+		v1.GET("/policies/:id", appmw.RequirePermission("erp.view_hr_records"), api.GetPolicy)
+		v1.POST("/policies", appmw.RequirePermission("erp.change_hr_records"), api.CreatePolicy)
+		v1.PATCH("/policies/:id", appmw.RequirePermission("erp.change_hr_records"), api.UpdatePolicy)
+		v1.POST("/policies/:id/remind", appmw.RequirePermission("erp.change_hr_records"), api.RemindPolicy)
+
+		// The caller's own record, found from their login. Signing in is enough.
+		v1.GET("/me/sign-offs", api.MySignOffs)
+		v1.GET("/me/kpis", api.MyKPIs)
+		v1.POST("/me/policies/:id/sign", api.SignPolicy)
+
+		v1.POST("/employees/:employee_no/remind-documents", appmw.RequirePermission("erp.change_employee"), api.RemindDocuments)
+
 		// Disciplinary. Deliberately its own permission pair rather than folded
 		// into the general HR grants: these records are read on a need-to-know
 		// basis, not by everyone who can see a roster.
@@ -160,7 +184,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// not been promoted to a schema (shifts, helpdesk, documents, assets,
 		// settings) and stays in place for the promoted ones so no frontend
 		// breaks on this change.
-		hrModules := v1.Group("/hr/:module")
+		hrModules := v1.Group("/hr/:module", api.oldCaseRecords())
 		hrModules.GET("", appmw.RequirePermission("erp.view_hr_records"), api.ListHRModuleRecords)
 		hrModules.POST("", appmw.RequirePermission("erp.change_hr_records"), api.CreateHRModuleRecord)
 		hrModules.POST("/import", appmw.RequirePermission("erp.change_hr_records"), api.ImportHRModuleRecords)

@@ -123,14 +123,16 @@ var RequisitionStates = StateMachine{
 }
 
 // The hiring pipeline. Every stage can end in a rejection or a withdrawal,
-// because both happen at every stage; what cannot happen is skipping forward.
+// because both happen at every stage; what cannot happen is skipping forward. A
+// candidate can go back one stage, because people are moved on by mistake and
+// called back for a second interview.
 var ApplicationStages = StateMachine{
 	Name: "application",
 	Allowed: map[string][]string{
 		"applied":   {"screening", "rejected", "withdrawn"},
-		"screening": {"interview", "rejected", "withdrawn"},
-		"interview": {"offer", "rejected", "withdrawn"},
-		"offer":     {"hired", "rejected", "withdrawn"},
+		"screening": {"interview", "rejected", "withdrawn", "applied"},
+		"interview": {"offer", "rejected", "withdrawn", "screening"},
+		"offer":     {"hired", "rejected", "withdrawn", "interview"},
 		"hired":     {},
 		"rejected":  {},
 		"withdrawn": {},

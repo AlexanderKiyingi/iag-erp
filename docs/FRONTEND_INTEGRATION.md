@@ -37,9 +37,12 @@ All requests require `Authorization: Bearer <JWT>` except `/health` and `/ready`
 | Pay components | `GET|POST /employees/:employee_no/pay-components`, `DELETE .../pay-components/:component_id` |
 | Payslips (self-service) | `GET /employees/:employee_no/payslips` |
 | Payroll | `GET|POST /payroll/runs`, `GET /payroll/runs/:id`, `GET /payroll/runs/:id/payslips`, `POST /payroll/runs/:id/{approve,post,cancel}`, `GET /payroll/components` |
-| Recruitment | `GET|POST /recruitment/requisitions`, `POST /recruitment/requisitions/:id/status`, `GET|POST /recruitment/applications`, `POST /recruitment/applications/:id/{advance,hire}` |
+| Recruitment | `GET|POST /recruitment/requisitions`, `POST /recruitment/requisitions/:id/status`, `GET|POST /recruitment/applications`, `PATCH /recruitment/applications/:id` (rating, source), `POST /recruitment/applications/:id/{advance,hire}` |
 | Onboarding / offboarding | `GET /checklist-templates`, `GET|POST /checklists`, `GET /checklists/:id`, `POST /checklists/:id/{complete,cancel}`, `POST /checklist-items/:item_id/status` |
-| Performance | `GET|POST /performance/cycles`, `POST /performance/cycles/:id/status`, `GET|POST /performance/reviews`, `POST /performance/reviews/:id/advance`, `GET|POST /performance/goals`, `PATCH /performance/goals/:id` |
+| Performance | `GET|POST /performance/cycles`, `POST /performance/cycles/:id/status`, `GET|POST /performance/reviews`, `POST /performance/reviews/:id/advance`, `GET|POST /performance/goals`, `PATCH /performance/goals/:id`, `POST /performance/reviews/:id/{sign,remind}`, `GET|POST /performance/kpis`, `PATCH /performance/kpis/:id`, `POST /performance/kpis/:id/readings` |
+| Policies | `GET|POST /policies`, `GET|PATCH /policies/:id`, `POST /policies/:id/remind` |
+| Own record (any signed-in person) | `GET /me/sign-offs`, `GET /me/kpis`, `POST /me/policies/:id/sign` |
+| Staff file reminder | `POST /employees/:employee_no/remind-documents` |
 | Disciplinary | `GET|POST /disciplinary/cases`, `GET /disciplinary/cases/:id`, `POST /disciplinary/cases/:id/advance` |
 | Training | `GET|POST /training/courses`, `GET|POST /training/enrolments`, `PATCH /training/enrolments/:id` |
 
@@ -150,6 +153,8 @@ Records are stored as untyped JSON documents shaped for the **HRMIAG** frontend 
 | `training` | `/training/*` | Courses with validity periods, and certificate expiry derived from them — `?expiring_within_days=60` is the compliance query |
 | `payroll` | `/payroll/*` | The real engine (see above) |
 
+A case about the caller is missing from `/disciplinary/cases` until a hearing is set or a decision given. After that it comes back with `about_you: true` and without the allegation, names, notes, history or documents. Every case endpoint answers `403 employee_link_required` to a sign-in that matches no staff record. `/hr/disciplinary` and case attachments also need `erp.view_disciplinary` (`erp.change_disciplinary` to add or remove files).
+
 Still JSONB, and fine as such for now: `shifts`, `helpdesk`, `documents`, `assets`, `settings`.
 
 Data already in `erp_hr_module_records` is left where it is. There is no automatic backfill — the shapes were free-form, so any migration would be guesswork. Move records over as the frontend adopts the typed endpoints.
@@ -171,7 +176,9 @@ Other domain-specific refusals:
 | 409 | `invalid_transition` | That move is not permitted from the current state |
 | 409 | `checklist_incomplete` | Required items are still outstanding |
 | 409 | `hearing_required` | A dismissal needs a recorded hearing |
-| 403 | `self_case` | You cannot act on a disciplinary case about yourself |
+| 403 | `self_case` | You cannot open, move or add files to a disciplinary case about yourself. Applies to everyone, administrators included |
+| 409 | `subject_investigates` | The person a case is about cannot be its investigator |
+| 409 | `use_disciplinary_cases` | `/hr/disciplinary` can be read but no longer written |
 | 403 | `acknowledge_self_only` | Only the employee acknowledges their own review |
 
 ### HRMIAG frontend env

@@ -42,6 +42,7 @@ func (a *API) IntegrationStatus(c *gin.Context) {
 			"scope_enforced":    a.Cfg.HRScopeEnforced,
 			"work_week":         a.Cfg.HRWorkWeek,
 			"working_day_leave": true,
+			"reminders":         a.Notify != nil && a.Notify.Enabled(),
 		},
 		"webhooks": gin.H{
 			"production_orders": "/api/v1/integrations/production-orders/webhook",

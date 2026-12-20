@@ -71,6 +71,9 @@ type Application struct {
 	AppliedOn        time.Time `json:"applied_on"`
 	StageSince       time.Time `json:"stage_since"`
 	RejectionReason  string    `json:"rejection_reason"`
+	// Rating is one to five, nil until somebody rates them.
+	Rating           *int      `json:"rating,omitempty"`
+	Source           string    `json:"source"`
 	HiredEmployeeNo  *string   `json:"hired_employee_no,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
@@ -319,7 +322,7 @@ func (s *Store) UpsertCandidate(ctx context.Context, fullName, email, phone, sou
 
 const applicationColumns = `ap.id, ap.requisition_id, r.requisition_no, r.title,
 	ap.candidate_id, c.full_name, ap.stage, ap.applied_on, ap.stage_since,
-	ap.rejection_reason, e.employee_no, ap.created_at, ap.updated_at`
+	ap.rejection_reason, ap.rating, ap.source, e.employee_no, ap.created_at, ap.updated_at`
 
 const applicationFrom = `FROM erp_applications ap
 	JOIN erp_job_requisitions r ON r.id = ap.requisition_id
@@ -330,7 +333,7 @@ func scanApplication(row pgx.Row) (*Application, error) {
 	var a Application
 	err := row.Scan(&a.ID, &a.RequisitionID, &a.RequisitionNo, &a.RequisitionTitle,
 		&a.CandidateID, &a.CandidateName, &a.Stage, &a.AppliedOn, &a.StageSince,
-		&a.RejectionReason, &a.HiredEmployeeNo, &a.CreatedAt, &a.UpdatedAt)
+		&a.RejectionReason, &a.Rating, &a.Source, &a.HiredEmployeeNo, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -345,7 +348,10 @@ func scanApplication(row pgx.Row) (*Application, error) {
 // Only an open requisition accepts applications: taking applications for a role
 // that was never approved, or was already filled, is how a pipeline fills with
 // people nobody can hire.
-func (s *Store) CreateApplication(ctx context.Context, requisitionID, candidateID uuid.UUID) (*Application, error) {
+func (s *Store) CreateApplication(ctx context.Context, requisitionID, candidateID uuid.UUID, source string, rating *int) (*Application, error) {
+	if rating != nil && (*rating < 1 || *rating > 5) {
+		return nil, ErrBadInput
+	}
 	var status string
 	if err := s.pool.QueryRow(ctx,
 		`SELECT status FROM erp_job_requisitions WHERE id = $1`, requisitionID).Scan(&status); err != nil {
@@ -363,8 +369,8 @@ func (s *Store) CreateApplication(ctx context.Context, requisitionID, candidateI
 
 	var id uuid.UUID
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO erp_applications (requisition_id, candidate_id)
-		VALUES ($1, $2) RETURNING id`, requisitionID, candidateID).Scan(&id)
+		INSERT INTO erp_applications (requisition_id, candidate_id, source, rating)
+		VALUES ($1, $2, $3, $4) RETURNING id`, requisitionID, candidateID, strings.TrimSpace(source), rating).Scan(&id)
 	if err != nil {
 		if strings.Contains(err.Error(), "erp_applications_requisition_id_candidate_id_key") {
 			return nil, ErrConflict
@@ -418,6 +424,28 @@ func (s *Store) ListApplications(ctx context.Context, requisitionID *uuid.UUID, 
 	return out, rows.Err()
 }
 
+// UpdateApplication sets the rating and the source; the stage only moves
+// through AdvanceApplication. A nil field is left alone, and a rating of 0
+// clears it.
+func (s *Store) UpdateApplication(ctx context.Context, id uuid.UUID, rating *int, source *string) (*Application, error) {
+	if rating != nil && (*rating < 0 || *rating > 5) {
+		return nil, ErrBadInput
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE erp_applications SET
+		  rating = CASE WHEN $2::int IS NULL THEN rating ELSE NULLIF($2::int, 0) END,
+		  source = COALESCE(TRIM($3::text), source),
+		  updated_at = NOW()
+		WHERE id = $1`, id, rating, source)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetApplication(ctx, id)
+}
+
 // AdvanceApplication moves a candidate through the pipeline.
 //
 // Reaching 'hired' is not done here: it needs an employee record to point at,
@@ -444,7 +472,8 @@ func (s *Store) AdvanceApplication(ctx context.Context, id uuid.UUID, to, reason
 
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE erp_applications
-		SET stage = $2, stage_since = NOW(), rejection_reason = $3, updated_at = NOW()
+		SET stage = $2, stage_since = NOW(), updated_at = NOW(),
+		    rejection_reason = CASE WHEN $2 IN ('rejected', 'withdrawn') THEN $3 ELSE '' END
 		WHERE id = $1`, id, to, reason); err != nil {
 		return nil, err
 	}

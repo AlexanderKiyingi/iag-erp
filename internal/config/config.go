@@ -37,6 +37,8 @@ type Config struct {
 	HRBirthdayNotifyEmails   []string
 	HRBirthdayDepartmentCode string
 	AppName                  string
+	// HRAppURL is the HR app's address, for links in reminder emails.
+	HRAppURL string
 
 	// HRScopeEnforced narrows every HR endpoint to the caller's own record and
 	// reporting tree unless they hold erp.view_all_hr. Off by default: turning
@@ -101,6 +103,7 @@ func Load() (*Config, error) {
 		HRBirthdayNotifyEmails:   splitCSV(getenv("HR_BIRTHDAY_NOTIFY_EMAILS", "")),
 		HRBirthdayDepartmentCode: getenv("HR_BIRTHDAY_DEPARTMENT_CODE", "HR"),
 		AppName:                  getenv("APP_NAME", "IAG Platform"),
+		HRAppURL:                 strings.TrimRight(getenv("HR_APP_URL", ""), "/"),
 		HRScopeEnforced:          getenv("HR_SCOPE_ENFORCED", "false") == "true",
 		HRWorkWeek:               getenv("HR_WORK_WEEK", "1,2,3,4,5"),
 		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),

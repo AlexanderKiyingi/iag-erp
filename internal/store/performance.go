@@ -46,7 +46,12 @@ type PerformanceReview struct {
 	SharedAt        *time.Time     `json:"shared_at,omitempty"`
 	AcknowledgedAt  *time.Time     `json:"acknowledged_at,omitempty"`
 	CreatedAt       time.Time      `json:"created_at"`
+	// UpdatedAt moves with every change and signature; apps refresh on it.
+	UpdatedAt       time.Time      `json:"updated_at"`
 	Ratings         []ReviewRating `json:"ratings,omitempty"`
+	// SignedParties is who has signed, for a list. Signatures has the detail.
+	SignedParties []string          `json:"signed_parties"`
+	Signatures    []ReviewSignature `json:"signatures,omitempty"`
 }
 
 type ReviewRating struct {
@@ -170,7 +175,8 @@ func (s *Store) SetReviewCycleStatus(ctx context.Context, id uuid.UUID, to strin
 
 const reviewColumns = `r.id, r.cycle_id, c.code, e.employee_no, e.first_name || ' ' || e.last_name,
 	rv.employee_no, r.status, r.overall_rating, r.self_comments, r.manager_comments,
-	r.submitted_at, r.shared_at, r.acknowledged_at, r.created_at`
+	r.submitted_at, r.shared_at, r.acknowledged_at, r.created_at, r.updated_at,
+	ARRAY(SELECT g.party FROM erp_review_signatures g WHERE g.review_id = r.id AND g.voided_at IS NULL ORDER BY g.signed_at)`
 
 const reviewFrom = `FROM erp_performance_reviews r
 	JOIN erp_review_cycles c ON c.id = r.cycle_id
@@ -182,7 +188,7 @@ func scanReview(row pgx.Row) (*PerformanceReview, error) {
 	var r PerformanceReview
 	err := row.Scan(&r.ID, &r.CycleID, &r.CycleCode, &r.EmployeeNo, &r.EmployeeName,
 		&r.ReviewerNo, &r.Status, &r.OverallRating, &r.SelfComments, &r.ManagerComments,
-		&r.SubmittedAt, &r.SharedAt, &r.AcknowledgedAt, &r.CreatedAt)
+		&r.SubmittedAt, &r.SharedAt, &r.AcknowledgedAt, &r.CreatedAt, &r.UpdatedAt, &r.SignedParties)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -203,7 +209,8 @@ func (s *Store) GetReview(ctx context.Context, id uuid.UUID) (*PerformanceReview
 		return nil, err
 	}
 	r.Ratings = ratings
-	return r, nil
+	r.Signatures, err = s.reviewSignatures(ctx, id)
+	return r, err
 }
 
 func (s *Store) ListReviews(ctx context.Context, cycleCode, employeeNo, status string, restrictTo []string, limit, offset int) ([]PerformanceReview, error) {
@@ -299,7 +306,8 @@ type AdvanceReviewInput struct {
 	Ratings         []ReviewRating `json:"ratings"`
 }
 
-// AdvanceReview moves a review and records what the move added.
+// AdvanceReview moves a review and records what the move added. It does not
+// acknowledge one: that is the employee's signature, see SignReview.
 func (s *Store) AdvanceReview(ctx context.Context, id uuid.UUID, in AdvanceReviewInput) (*PerformanceReview, error) {
 	existing, err := s.GetReview(ctx, id)
 	if err != nil {
@@ -307,6 +315,10 @@ func (s *Store) AdvanceReview(ctx context.Context, id uuid.UUID, in AdvanceRevie
 	}
 	if err := ReviewStates.Transition(existing.Status, in.To); err != nil {
 		return nil, err
+	}
+
+	if in.To == "acknowledged" {
+		return nil, ErrBadInput
 	}
 
 	// Sharing a review with no rating on it gives the employee nothing to
@@ -335,10 +347,17 @@ func (s *Store) AdvanceReview(ctx context.Context, id uuid.UUID, in AdvanceRevie
 		  overall_rating   = COALESCE($5, overall_rating),
 		  submitted_at    = CASE WHEN $2 = 'manager_review' AND submitted_at IS NULL THEN NOW() ELSE submitted_at END,
 		  shared_at       = CASE WHEN $2 = 'shared' AND shared_at IS NULL THEN NOW() ELSE shared_at END,
-		  acknowledged_at = CASE WHEN $2 = 'acknowledged' THEN NOW() ELSE acknowledged_at END,
 		  updated_at = NOW()
 		WHERE id = $1`, id, in.To, in.SelfComments, in.ManagerComments, in.OverallRating); err != nil {
 		return nil, err
+	}
+
+	// What was signed is about to change, so it has to be signed again.
+	if in.To == "manager_review" {
+		if _, err := tx.Exec(ctx, `UPDATE erp_review_signatures SET voided_at = NOW()
+			WHERE review_id = $1 AND voided_at IS NULL`, id); err != nil {
+			return nil, err
+		}
 	}
 
 	for _, r := range in.Ratings {

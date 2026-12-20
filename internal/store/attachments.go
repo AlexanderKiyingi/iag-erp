@@ -194,14 +194,15 @@ func scanAttachment(row pgx.Row) (*Attachment, error) {
 }
 
 // ListAttachments answers what a record holds, without reading the bytes.
-func (s *Store) ListAttachments(ctx context.Context, module, entity, recordID string) ([]Attachment, error) {
+func (s *Store) ListAttachments(ctx context.Context, module, entity, recordID string, view CaseFileView) ([]Attachment, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+attachmentColumns+` FROM erp_attachments
 		WHERE ($1 = '' OR owner_module = $1)
 		  AND ($2 = '' OR owner_entity = $2)
 		  AND ($3 = '' OR owner_record_id = $3)
+		  AND `+fmt.Sprintf(caseFileFilter, 4, 5)+`
 		ORDER BY created_at DESC
-		LIMIT 500`, module, entity, recordID)
+		LIMIT 500`, module, entity, recordID, view.Allowed, view.CallerNo)
 	if err != nil {
 		return nil, err
 	}
@@ -241,6 +242,14 @@ func (s *Store) GetAttachment(ctx context.Context, id uuid.UUID) (*AttachmentCon
 		return nil, err
 	}
 	return &AttachmentContent{Attachment: *meta, Content: content}, nil
+}
+
+// AttachmentReachable reports whether the file exists for this caller.
+func (s *Store) AttachmentReachable(ctx context.Context, id uuid.UUID, view CaseFileView) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM erp_attachments
+		WHERE id = $1 AND `+fmt.Sprintf(caseFileFilter, 2, 3)+`)`, id, view.Allowed, view.CallerNo).Scan(&ok)
+	return ok, err
 }
 
 // GetAttachmentMeta reads one file's metadata without its bytes.
