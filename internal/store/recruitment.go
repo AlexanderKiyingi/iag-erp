@@ -75,6 +75,9 @@ type Application struct {
 	Rating           *int      `json:"rating,omitempty"`
 	Source           string    `json:"source"`
 	HiredEmployeeNo  *string   `json:"hired_employee_no,omitempty"`
+	// ReachedStage is, for a rejected or withdrawn application, the stage it
+	// had reached when it left the board; empty otherwise.
+	ReachedStage     string    `json:"reached_stage"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
@@ -322,7 +325,12 @@ func (s *Store) UpsertCandidate(ctx context.Context, fullName, email, phone, sou
 
 const applicationColumns = `ap.id, ap.requisition_id, r.requisition_no, r.title,
 	ap.candidate_id, c.full_name, ap.stage, ap.applied_on, ap.stage_since,
-	ap.rejection_reason, ap.rating, ap.source, e.employee_no, ap.created_at, ap.updated_at`
+	ap.rejection_reason, ap.rating, ap.source, e.employee_no,
+	COALESCE((SELECT ev.from_stage FROM erp_application_events ev
+	  WHERE ev.application_id = ap.id AND ev.to_stage = ap.stage AND ev.from_stage <> ''
+	    AND ap.stage IN ('rejected', 'withdrawn')
+	  ORDER BY ev.created_at DESC LIMIT 1), ''),
+	ap.created_at, ap.updated_at`
 
 const applicationFrom = `FROM erp_applications ap
 	JOIN erp_job_requisitions r ON r.id = ap.requisition_id
@@ -333,7 +341,7 @@ func scanApplication(row pgx.Row) (*Application, error) {
 	var a Application
 	err := row.Scan(&a.ID, &a.RequisitionID, &a.RequisitionNo, &a.RequisitionTitle,
 		&a.CandidateID, &a.CandidateName, &a.Stage, &a.AppliedOn, &a.StageSince,
-		&a.RejectionReason, &a.Rating, &a.Source, &a.HiredEmployeeNo, &a.CreatedAt, &a.UpdatedAt)
+		&a.RejectionReason, &a.Rating, &a.Source, &a.HiredEmployeeNo, &a.ReachedStage, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound

@@ -461,6 +461,9 @@ func TestWorkplaceHiringAndMyPage(t *testing.T) {
 	}
 	d.call(200, "hr", "PATCH", "/recruitment/interviews/"+detail["interviews"].([]any)[0].(m)["id"].(string), m{"outcome": "pass", "score": 4.5})
 	d.call(200, "hr", "POST", ap+"/advance", m{"stage": "rejected", "reason": "Withdrew"})
+	if got, _ := d.call(200, "hr", "GET", ap, nil)["application"].(map[string]any); got["reached_stage"] != "offer" {
+		t.Errorf("a rejected application should say how far it got, got %v", got["reached_stage"])
+	}
 	if got := d.call(200, "hr", "POST", ap+"/restore", nil); got["stage"] != "offer" {
 		t.Errorf("restored to %v", got["stage"])
 	}
