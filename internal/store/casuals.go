@@ -251,7 +251,7 @@ func (s *Store) PayCasualWages(ctx context.Context, upTo, method string, d Desk)
 	if err != nil {
 		return nil, err
 	}
-	return s.GetVoucher(ctx, voucher)
+	return s.GetVoucher(ctx, voucher, d.Pay)
 }
 
 // CasualDaysBetween feeds the casual labour report.

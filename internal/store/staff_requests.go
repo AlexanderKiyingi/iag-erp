@@ -106,6 +106,8 @@ type StaffRequest struct {
 
 	managerNo string
 	receiptID *uuid.UUID
+	// filedBy asked for it; HR filing for somebody else may not then decide it.
+	filedBy string
 }
 
 // gains is true for everybody who gets something out of it.
@@ -117,7 +119,7 @@ func (r *StaffRequest) gains(no string) bool {
 }
 
 func (r *StaffRequest) decidableBy(d Desk) bool {
-	if d.EmployeeNo == "" || r.gains(d.EmployeeNo) {
+	if d.EmployeeNo == "" || r.gains(d.EmployeeNo) || r.filedBy == d.EmployeeNo {
 		return false
 	}
 	switch r.Stage {
@@ -142,7 +144,8 @@ const requestSelect = `SELECT r.id, r.request_no, r.kind, e.employee_no, TRIM(e.
 	        'name', COALESCE(TRIM(le.first_name || ' ' || le.last_name), cw.name), 'quantity', l.quantity, 'amount', l.amount)
 	        ORDER BY COALESCE(le.first_name, cw.name)), '[]')
 	 FROM erp_staff_request_lines l LEFT JOIN erp_employees le ON le.id = l.employee_id
-	 LEFT JOIN erp_casual_workers cw ON cw.id = l.casual_id WHERE l.request_id = r.id)
+	 LEFT JOIN erp_casual_workers cw ON cw.id = l.casual_id WHERE l.request_id = r.id),
+	COALESCE((SELECT ev.actor_employee_no FROM erp_staff_request_events ev WHERE ev.request_id = r.id ORDER BY ev.created_at LIMIT 1), '')
 	FROM erp_staff_requests r JOIN erp_employees e ON e.id = r.employee_id
 	LEFT JOIN erp_employees m ON m.id = e.manager_id LEFT JOIN erp_payment_vouchers v ON v.id = r.voucher_id`
 
@@ -152,7 +155,7 @@ func scanRequest(row pgx.Row) (*StaffRequest, error) {
 	var amount float64
 	err := row.Scan(&r.ID, &r.RequestNo, &r.Kind, &r.EmployeeNo, &r.EmployeeName, &r.Title, &r.Note, &r.StartsOn,
 		&r.EndsOn, &amount, &r.Taxable, &details, &r.Stage, &r.WaitingOn, &r.managerNo, &r.VoucherNo, &r.PaidOn,
-		&r.receiptID, &accounts, &r.CreatedAt, &r.UpdatedAt, &lines)
+		&r.receiptID, &accounts, &r.CreatedAt, &r.UpdatedAt, &lines, &r.filedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -283,6 +286,10 @@ func (s *Store) GetStaffRequest(ctx context.Context, id uuid.UUID, d Desk) (*Sta
 
 func (s *Store) setAccountsDue(ctx context.Context, r *StaffRequest, settings HRSettings) error {
 	if r.Kind != "trip" || r.Stage != stagePaid || r.EndsOn >= todayHR().Format(dayLayout) {
+		return nil
+	}
+	// The per diem needs no receipts: only travel money is accounted for.
+	if travel, _ := r.Details["travel"].(float64); travel <= 0 {
 		return nil
 	}
 	due, err := parseDay(r.EndsOn)
@@ -827,8 +834,11 @@ func grantLoan(ctx context.Context, tx pgx.Tx, r *StaffRequest, d Desk, kind str
 		return err
 	}
 	loanType := "Salary advance"
-	if kind == "loan" {
+	switch kind {
+	case "loan":
 		loanType = "Staff loan"
+	case "recovery":
+		loanType = "Travel money recovery"
 	}
 	today := todayHR()
 	// The first of next month, so a month already being paid is left alone.
@@ -910,7 +920,7 @@ func (s *Store) PayStaffRequests(ctx context.Context, ids []uuid.UUID, method st
 	if err != nil {
 		return nil, err
 	}
-	return s.GetVoucher(ctx, voucher)
+	return s.GetVoucher(ctx, voucher, d.Pay)
 }
 
 func newVoucher(ctx context.Context, tx pgx.Tx, method, actor string) (uuid.UUID, error) {
@@ -928,16 +938,25 @@ const voucherSelect = `SELECT v.id, v.voucher_no, v.method, v.paid_on, v.total,
 	COALESCE(TRIM(e.first_name || ' ' || e.last_name), '') AS paid_by
 	FROM erp_payment_vouchers v LEFT JOIN erp_employees e ON e.employee_no = v.paid_by_employee_no`
 
-func (s *Store) ListVouchers(ctx context.Context) (json.RawMessage, error) {
-	return jsonRows(ctx, s.pool, voucherSelect+` ORDER BY v.created_at DESC LIMIT 200`)
+// ListVouchers: a total holding overtime is shown only with the pay grant.
+func (s *Store) ListVouchers(ctx context.Context, pay bool) (json.RawMessage, error) {
+	return jsonRows(ctx, s.pool, `SELECT x.id, x.voucher_no, x.method, x.paid_on, x.paid_by,
+		CASE WHEN $1 OR NOT EXISTS (SELECT 1 FROM erp_staff_requests o
+		  WHERE o.voucher_id = x.id AND o.details->>'basis' = 'overtime') THEN x.total END AS total
+		FROM (`+voucherSelect+` ORDER BY v.created_at DESC LIMIT 200) x`, pay)
 }
 
 // GetVoucher is the voucher with a line per person and request, and where each
 // is paid: what a payment file is made of.
-func (s *Store) GetVoucher(ctx context.Context, id uuid.UUID) (json.RawMessage, error) {
-	return jsonRow(ctx, s.pool, `SELECT x.*, (SELECT COALESCE(json_agg(p ORDER BY p.reference, p.name), '[]') FROM (
+// GetVoucher: overtime amounts give a salary away, so without the pay grant
+// they and the voucher's total come back empty.
+func (s *Store) GetVoucher(ctx context.Context, id uuid.UUID, pay bool) (json.RawMessage, error) {
+	return jsonRow(ctx, s.pool, `SELECT x.id, x.voucher_no, x.method, x.paid_on, x.paid_by,
+		CASE WHEN $2 OR NOT EXISTS (SELECT 1 FROM erp_staff_requests o
+		  WHERE o.voucher_id = x.id AND o.details->>'basis' = 'overtime') THEN x.total END AS total,
+		(SELECT COALESCE(json_agg(p ORDER BY p.reference, p.name), '[]') FROM (
 		SELECT r.request_no AS reference, r.kind, r.title, COALESCE(TRIM(le.first_name || ' ' || le.last_name), cw.name) AS name,
-		       COALESCE(l.amount, r.amount) AS amount, r.taxable,
+		       CASE WHEN $2 OR COALESCE(r.details->>'basis', '') <> 'overtime' THEN COALESCE(l.amount, r.amount) END AS amount, r.taxable,
 		       COALESCE(le.attrs->>'mobileMoney', cw.mobile_money, '') AS mobile_money, COALESCE(le.phone, cw.phone, '') AS phone,
 		       COALESCE(le.attrs->>'bankAccount', '') AS bank, COALESCE(le.attrs->>'accountNumber', '') AS account
 		FROM erp_staff_requests r
@@ -949,7 +968,7 @@ func (s *Store) GetVoucher(ctx context.Context, id uuid.UUID) (json.RawMessage, 
 		SELECT cw.worker_no, 'wages', 'Casual wages', cw.name, SUM(cd.amount), false, cw.mobile_money, cw.phone, '', ''
 		FROM erp_casual_days cd JOIN erp_casual_workers cw ON cw.id = cd.casual_id WHERE cd.voucher_id = x.id
 		GROUP BY cw.id) p) AS lines
-		FROM (`+voucherSelect+` WHERE v.id = $1) x`, id)
+		FROM (`+voucherSelect+` WHERE v.id = $1) x`, id, pay)
 }
 
 // ---------------------------------------------------------------------------
@@ -1024,17 +1043,28 @@ func (s *Store) acceptAccounts(ctx context.Context, tx pgx.Tx, r *StaffRequest, 
 		}
 	}
 	if left < 0 {
+		settings, err := s.HRSettings(ctx)
+		if err != nil {
+			return err
+		}
+		// Finance accepting the accounts is the Finance step; above the limit
+		// the extra cost still goes to the director, like any expense.
+		stage := stageToPay
+		if -left > settings.DirectorAbove {
+			stage = stageDirector
+		}
 		ref, err := nextRef(ctx, tx, requestPrefixes["expense"])
 		if err != nil {
 			return err
 		}
 		var id uuid.UUID
-		if err := tx.QueryRow(ctx, `INSERT INTO erp_staff_requests (request_no, kind, employee_id, title, note, amount, stage, receipt_id)
-			SELECT $2, 'expense', employee_id, 'Extra travel cost', 'Extra cost on ' || request_no, $3, 'to_pay', receipt_id
-			FROM erp_staff_requests WHERE id = $1 RETURNING id`, r.ID, ref, -left).Scan(&id); err != nil {
+		today := todayHR()
+		if err := tx.QueryRow(ctx, `INSERT INTO erp_staff_requests (request_no, kind, employee_id, title, note, amount, stage, receipt_id, starts_on, ends_on)
+			SELECT $2, 'expense', employee_id, 'Extra travel cost', 'Extra cost on ' || request_no, $3, $4, receipt_id, $5, $5
+			FROM erp_staff_requests WHERE id = $1 RETURNING id`, r.ID, ref, -left, stage, today).Scan(&id); err != nil {
 			return err
 		}
-		if err := s.requestMoved(ctx, tx, id, "approved", "", stageToPay, "Accepted with the accounts of "+r.RequestNo, d.EmployeeNo); err != nil {
+		if err := s.requestMoved(ctx, tx, id, "approved", "", stage, "Accepted with the accounts of "+r.RequestNo, d.EmployeeNo); err != nil {
 			return err
 		}
 	}
@@ -1061,9 +1091,10 @@ func (s *Store) RecoverTrip(ctx context.Context, id uuid.UUID, d Desk) (*StaffRe
 		if r.AccountsDue == "" || r.AccountsDue >= todayHR().Format(dayLayout) {
 			return refuse("the accounts of %s are not overdue", r.RequestNo)
 		}
+		// Only travel money is taken back; the per diem was theirs to spend.
 		given, _ := r.Details["travel"].(float64)
 		if given <= 0 {
-			given = *r.Amount
+			return refuse("%s gave no travel money, so there is nothing to take back", r.RequestNo)
 		}
 		if err := grantLoan(ctx, tx, r, d, "recovery", given, given, r.RequestNo+" not accounted for"); err != nil {
 			return err

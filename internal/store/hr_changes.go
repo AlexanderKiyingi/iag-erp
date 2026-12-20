@@ -26,7 +26,9 @@ func (s *Store) HRChanges(ctx context.Context, cases bool, limit int) (json.RawM
 		  UNION ALL
 		  SELECT ee.created_at, ee.actor_employee_no,
 		         CASE ee.action WHEN 'confirmed' THEN 'Confirmed ' WHEN 'probation_extended' THEN 'Extended probation for '
-		           WHEN 'renewed' THEN 'Renewed the contract of ' WHEN 'exit_set' THEN 'Set a last day for ' ELSE 'Marked as left: ' END
+		           WHEN 'renewed' THEN 'Renewed the contract of '
+		           WHEN 'exit_set' THEN CASE WHEN ee.note = 'Cancelled' THEN 'Cancelled the planned exit of ' ELSE 'Set a last day for ' END
+		           ELSE 'Marked as left: ' END
 		           || trim(e.first_name || ' ' || e.last_name) || CASE WHEN ee.to_value <> '' THEN ' (' || ee.to_value || ')' ELSE '' END
 		    FROM erp_employment_events ee JOIN erp_employees e ON e.id = ee.employee_id
 		  UNION ALL

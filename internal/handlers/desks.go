@@ -219,13 +219,13 @@ func (a *API) PayStaffRequests(c *gin.Context) {
 }
 
 func (a *API) ListVouchers(c *gin.Context) {
-	items, err := a.Store.ListVouchers(c.Request.Context())
+	items, err := a.Store.ListVouchers(c.Request.Context(), appmw.AllowsPermission(c, permPay))
 	answerItems(c, items, err)
 }
 
 func (a *API) GetVoucher(c *gin.Context) {
 	if id, ok := parseID(c, "id"); ok {
-		item, err := a.Store.GetVoucher(c.Request.Context(), id)
+		item, err := a.Store.GetVoucher(c.Request.Context(), id, appmw.AllowsPermission(c, permPay))
 		answer(c, item, err)
 	}
 }
@@ -554,14 +554,15 @@ func (a *API) ListDismissals(c *gin.Context) {
 func (a *API) DecideDismissal(c *gin.Context) {
 	id, ok := parseID(c, "id")
 	var body struct {
-		Approve *bool  `json:"approve" binding:"required"`
-		Note    string `json:"note"`
+		Approve   *bool  `json:"approve" binding:"required"`
+		Note      string `json:"note"`
+		Successor string `json:"successor_employee_no"`
 	}
 	if !ok || !bind(c, &body) {
 		return
 	}
 	if me, ok := a.requireSigner(c); ok {
-		answer(c, nil, a.Store.DecideDismissal(c.Request.Context(), id, *body.Approve, body.Note, me))
+		answer(c, nil, a.Store.DecideDismissal(c.Request.Context(), id, *body.Approve, body.Note, body.Successor, me))
 	}
 }
 

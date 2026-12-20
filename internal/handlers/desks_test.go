@@ -254,6 +254,34 @@ func TestClaimsLoansAndLetters(t *testing.T) {
 	if got := d.call(200, "hr", "POST", "/staff-requests/"+letter["id"].(string)+"/decide", m{"approve": true}); got["stage"] != "approved" {
 		t.Errorf("letter = %v", got["stage"])
 	}
+
+	// HR filing for somebody else does not then approve it themselves.
+	filed := d.call(200, "hr", "POST", "/staff-requests", m{"kind": "advance", "employee_no": d.no("staff"), "note": "Fees", "amount": 100000})
+	d.call(200, "manager", "POST", "/staff-requests/"+filed["id"].(string)+"/decide", m{"approve": true})
+	if got := d.call(200, "hr", "GET", "/staff-requests/"+filed["id"].(string), nil); got["stage"] != "hr" || got["can_decide"] != false {
+		t.Errorf("HR who filed it may decide it: %v %v", got["stage"], got["can_decide"])
+	}
+	d.call(409, "hr", "POST", "/staff-requests/"+filed["id"].(string)+"/decide", m{"approve": true})
+
+	// Paying overtime: Finance without the pay grant sees no amounts on the voucher.
+	ot := "/staff-requests/" + made["id"].(string)
+	for range 4 {
+		stage := d.call(200, "hr", "GET", ot, nil)["stage"]
+		who := map[any]string{"hr": "hr", "finance": "finance", "director": "director"}[stage]
+		if who == "" {
+			break
+		}
+		d.call(200, who, "POST", ot+"/decide", m{"approve": true})
+	}
+	paid := d.call(200, "finance", "POST", "/payment-vouchers", m{"ids": []any{made["id"]}, "method": "bank_transfer"})
+	if paid["total"] != nil {
+		t.Errorf("the voucher total gives overtime pay away: %v", paid["total"])
+	}
+	for _, l := range paid["lines"].([]any) {
+		if l.(m)["amount"] != nil {
+			t.Errorf("a voucher line gives overtime pay away: %v", l)
+		}
+	}
 }
 
 func TestRosterBelongsToWhoPlansIt(t *testing.T) {
@@ -312,6 +340,12 @@ func TestCaseNoticeSuspensionAndDismissal(t *testing.T) {
 	d.call(409, "hr", "POST", path+"/suspend", m{"starts_on": day(0), "ends_on": day(28), "pay_percent": 50, "reason": "Inquiry"})
 	d.call(200, "hr", "POST", path+"/suspend", m{"starts_on": day(0), "ends_on": day(27), "pay_percent": 50, "reason": "Inquiry"})
 	d.call(409, "hr", "POST", path+"/suspend", m{"starts_on": day(0), "ends_on": day(5), "pay_percent": 50, "reason": "Inquiry"})
+	// A suspension that ran out but was never ended says so, rather than "already suspended".
+	d.sql(`UPDATE erp_suspensions SET starts_on = starts_on - 40, ends_on = ends_on - 40 WHERE case_id = $1`, id)
+	if got := d.call(409, "hr", "POST", path+"/suspend", m{"starts_on": day(0), "ends_on": day(5), "pay_percent": 50, "reason": "Inquiry"}); !strings.Contains(fmt.Sprint(got["error"]), "ran out") {
+		t.Errorf("an expired suspension should be named: %v", got)
+	}
+	d.sql(`UPDATE erp_suspensions SET starts_on = starts_on + 40, ends_on = ends_on + 40 WHERE case_id = $1`, id)
 	if len(d.call(200, "staff", "GET", "/me/desk?only=suspensions", nil)["suspensions"].([]any)) != 1 {
 		t.Error("the suspension is not on their page")
 	}
@@ -348,6 +382,8 @@ func TestCaseNoticeSuspensionAndDismissal(t *testing.T) {
 		t.Errorf("exit = %v", x)
 	}
 	d.call(409, "hr", "DELETE", "/employees/"+d.no("staff")+"/exit", nil) // an approved dismissal is not undone by hand
+	// nor overwritten through the ordinary exit
+	d.call(409, "hr", "POST", "/employees/"+d.no("staff")+"/exit", m{"last_day": day(60), "reason": "Resignation"})
 
 	d.sql(`UPDATE erp_exits SET last_day = last_day - 5 WHERE employee_id = (SELECT id FROM erp_employees WHERE employee_no = $1)`, d.no("staff"))
 	if err := d.st.ApplyExits(d.ctx); err != nil {

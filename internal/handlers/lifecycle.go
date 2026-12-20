@@ -25,6 +25,9 @@ import (
 // what was attempted and what was allowed. "Invalid input" on a workflow move
 // tells an operator nothing about which move to make instead.
 func writeLifecycleError(c *gin.Context, err error) {
+	if tooLarge(c, err) {
+		return
+	}
 	var invalid store.ErrInvalidTransition
 	if errors.As(err, &invalid) {
 		c.JSON(http.StatusConflict, gin.H{
