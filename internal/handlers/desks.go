@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -804,15 +805,17 @@ func (a *API) MyDesk(c *gin.Context) {
 	if no != "" {
 		ctx := c.Request.Context()
 		for key, load := range map[string]func() (any, error){
-			"notices":     func() (any, error) { return a.Store.ListNotices(ctx, no) },
-			"shifts":      func() (any, error) { return a.Store.MyShifts(ctx, no) },
-			"training":    func() (any, error) { return a.Store.MyTraining(ctx, no) },
-			"items":       func() (any, error) { return a.Store.ListItems(ctx, no) },
-			"cases":       func() (any, error) { return a.Store.MyCases(ctx, no) },
-			"grievances":  func() (any, error) { return a.Store.MyGrievances(ctx, no) },
-			"incidents":   func() (any, error) { return a.Store.ListIncidents(ctx, no) },
-			"suspensions": func() (any, error) { return a.Store.MySuspension(ctx, no) },
-			"details":     func() (any, error) { return a.Store.MyDetails(ctx, no) },
+			"notices":           func() (any, error) { return a.Store.ListNotices(ctx, no) },
+			"shifts":            func() (any, error) { return a.Store.MyShifts(ctx, no) },
+			"training":          func() (any, error) { return a.Store.MyTraining(ctx, no) },
+			"items":             func() (any, error) { return a.Store.ListItems(ctx, no) },
+			"cases":             func() (any, error) { return a.Store.MyCases(ctx, no) },
+			"grievances":        func() (any, error) { return a.Store.MyGrievances(ctx, no) },
+			"incidents":         func() (any, error) { return a.Store.ListIncidents(ctx, no) },
+			"suspensions":       func() (any, error) { return a.Store.MySuspension(ctx, no) },
+			"details":           func() (any, error) { return a.Store.MyDetails(ctx, no) },
+			"next_pay_day":      func() (any, error) { return a.Store.NextPayDay(ctx) },
+			"documents_missing": func() (any, error) { return a.Store.MyDocumentsMissing(ctx, no) },
 		} {
 			if only := c.Query("only"); only != "" && only != key {
 				continue
@@ -866,4 +869,26 @@ func (a *API) ReportIncident(c *gin.Context) {
 	if bind(c, &body) {
 		a.mine(c, func(no string) (any, error) { return a.Store.ReportIncident(c.Request.Context(), body, no) })
 	}
+}
+
+// RecordGrievance: HR writes down a grievance raised in person or on paper.
+func (a *API) RecordGrievance(c *gin.Context) {
+	var body struct {
+		EmployeeNo string `json:"employee_no"`
+		Category   string `json:"category"`
+		Text       string `json:"text"`
+	}
+	d, ok := a.signedDesk(c)
+	if !ok || !bind(c, &body) {
+		return
+	}
+	ref, err := a.Store.RecordGrievance(c.Request.Context(), body.EmployeeNo, body.Category, body.Text, d.EmployeeNo)
+	answer(c, gin.H{"reference": ref}, err)
+}
+
+// HRChanges is the desks' trail in words; case lines only for those who see cases.
+func (a *API) HRChanges(c *gin.Context) {
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	items, err := a.Store.HRChanges(c.Request.Context(), appmw.AllowsPermission(c, "erp.view_disciplinary"), limit)
+	answerItems(c, items, err)
 }
