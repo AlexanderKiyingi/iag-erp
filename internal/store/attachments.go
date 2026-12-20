@@ -64,17 +64,17 @@ browser will execute if it is ever served back inline -- SVG included, which is
 a document to a person and a script to a renderer.
 */
 var allowedAttachmentMIME = map[string]bool{
-	"application/pdf":  true,
-	"image/jpeg":       true,
-	"image/png":        true,
-	"image/webp":       true,
-	"image/heic":       true,
-	"text/plain":       true,
-	"text/csv":         true,
+	"application/pdf":    true,
+	"image/jpeg":         true,
+	"image/png":          true,
+	"image/webp":         true,
+	"image/heic":         true,
+	"text/plain":         true,
+	"text/csv":           true,
 	"application/msword": true,
 	"application/vnd.openxmlformats-officedocument.wordprocessingml.document": true,
-	"application/vnd.ms-excel":                                               true,
-	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":      true,
+	"application/vnd.ms-excel": true,
+	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": true,
 }
 
 type CreateAttachmentInput struct {
@@ -119,6 +119,12 @@ func sanitizeFilename(name string) string {
 }
 
 func (s *Store) CreateAttachment(ctx context.Context, in CreateAttachmentInput) (*Attachment, error) {
+	return createAttachment(ctx, s.pool, in)
+}
+
+// createAttachment takes a transaction too, so a file can be saved with the
+// record it belongs to.
+func createAttachment(ctx context.Context, q querier, in CreateAttachmentInput) (*Attachment, error) {
 	if len(in.Content) == 0 {
 		return nil, fmt.Errorf("%w: empty file", ErrBadInput)
 	}
@@ -138,7 +144,7 @@ func (s *Store) CreateAttachment(ctx context.Context, in CreateAttachmentInput) 
 	// caller cannot walk past it one acceptable file at a time.
 	if in.OwnerRecordID != "" {
 		var used int64
-		if err := s.pool.QueryRow(ctx, `
+		if err := q.QueryRow(ctx, `
 			SELECT COALESCE(SUM(size_bytes), 0) FROM erp_attachments
 			WHERE owner_module = $1 AND owner_entity = $2 AND owner_record_id = $3`,
 			in.OwnerModule, in.OwnerEntity, in.OwnerRecordID).Scan(&used); err != nil {
@@ -162,7 +168,7 @@ func (s *Store) CreateAttachment(ctx context.Context, in CreateAttachmentInput) 
 		ChecksumSHA256: hex.EncodeToString(sum[:]),
 		UploadedBy:     strings.TrimSpace(in.UploadedBy),
 	}
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		INSERT INTO erp_attachments
 			(owner_module, owner_entity, owner_record_id, filename, mime,
 			 size_bytes, checksum_sha256, content, uploaded_by_employee_no)

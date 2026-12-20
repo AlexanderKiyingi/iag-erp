@@ -13,13 +13,16 @@ import (
 // who investigates it.
 var ErrSubjectInvestigates = errors.New("the person a case is about cannot investigate it")
 
-// caseTold is true once the person has been told formally: a hearing was set or
-// a decision given. Moving back to investigation does not undo that, so it reads
+// caseTold is true once the person has been told formally: a notice was sent, a
+// hearing set or a decision given. Moving back to investigation does not undo that, so it reads
 // the history and not the current status.
-const caseTold = `EXISTS (SELECT 1 FROM erp_disciplinary_events ev
-	WHERE ev.case_id = dc.id AND ev.to_status IN ('hearing_scheduled', 'decided'))`
+const caseTold = `(dc.notice_on IS NOT NULL OR EXISTS (SELECT 1 FROM erp_disciplinary_events ev
+	WHERE ev.case_id = dc.id AND ev.to_status IN ('hearing_scheduled', 'decided')))`
 
 func (c *DisciplinaryCase) told() bool {
+	if c.NoticeOn != nil {
+		return true
+	}
 	for _, e := range c.Events {
 		if e.ToStatus == "hearing_scheduled" || e.ToStatus == "decided" {
 			return true

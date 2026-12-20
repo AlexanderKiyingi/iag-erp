@@ -46,6 +46,12 @@ type DisciplinaryCase struct {
 	Events         []CaseEvent `json:"events,omitempty"`
 	// AboutYou marks a case about whoever asked, cut down to what they were told.
 	AboutYou bool `json:"about_you,omitempty"`
+	// The reasons given to the person, and what they answered.
+	NoticeText string     `json:"notice_text"`
+	NoticeOn   *time.Time `json:"notice_on,omitempty"`
+	ReplyDueOn *time.Time `json:"reply_due_on,omitempty"`
+	ReplyText  string     `json:"reply_text"`
+	RepliedOn  *time.Time `json:"replied_on,omitempty"`
 }
 
 type CaseEvent struct {
@@ -59,7 +65,8 @@ type CaseEvent struct {
 const caseColumns = `dc.id, dc.case_no, e.employee_no, e.first_name || ' ' || e.last_name,
 	dc.category, dc.severity, dc.status, dc.description, rb.employee_no, dc.reported_on,
 	inv.employee_no, dc.hearing_on, dc.outcome, dc.sanction_notes, dc.decided_on,
-	db.employee_no, dc.appeal_deadline, dc.closed_on, dc.created_at, dc.updated_at`
+	db.employee_no, dc.appeal_deadline, dc.closed_on, dc.created_at, dc.updated_at,
+	dc.notice_text, dc.notice_on, dc.reply_due_on, dc.reply_text, dc.replied_on`
 
 const caseFrom = `FROM erp_disciplinary_cases dc
 	JOIN erp_employees e ON e.id = dc.employee_id
@@ -72,7 +79,8 @@ func scanCase(row pgx.Row) (*DisciplinaryCase, error) {
 	err := row.Scan(&c.ID, &c.CaseNo, &c.EmployeeNo, &c.EmployeeName, &c.Category, &c.Severity,
 		&c.Status, &c.Description, &c.ReportedBy, &c.ReportedOn, &c.InvestigatorNo,
 		&c.HearingOn, &c.Outcome, &c.SanctionNotes, &c.DecidedOn, &c.DecidedBy,
-		&c.AppealDeadline, &c.ClosedOn, &c.CreatedAt, &c.UpdatedAt)
+		&c.AppealDeadline, &c.ClosedOn, &c.CreatedAt, &c.UpdatedAt,
+		&c.NoticeText, &c.NoticeOn, &c.ReplyDueOn, &c.ReplyText, &c.RepliedOn)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -261,6 +269,11 @@ func (s *Store) AdvanceCase(ctx context.Context, id uuid.UUID, in AdvanceCaseInp
 			return nil, ErrBadInput
 		}
 		in.Outcome = outcome
+		// Finding against somebody needs their side first, or the time they had to
+		// give it. Clearing them does not.
+		if outcome != "no_case" && !existing.heard(todayHR()) {
+			return nil, refuse("hear their side first: send a notice and wait for the reply or for the time to reply to pass, or hold the hearing")
+		}
 		// A dismissal reached without a hearing is the procedural failure that
 		// costs an unfair-dismissal case. Gross misconduct still gets a hearing.
 		if outcome == "dismissal" && existing.HearingOn == nil && hearingOn == nil {

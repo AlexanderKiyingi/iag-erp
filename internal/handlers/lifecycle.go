@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	appmw "iag-erp/backend/internal/middleware"
 	"iag-erp/backend/internal/store"
 )
 
@@ -118,6 +119,19 @@ func (a *API) SetRequisitionStatus(c *gin.Context) {
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+	// Opening a vacancy commits a salary, so the director approves it. Going
+	// back to open from on hold does not ask again.
+	if body.Status == "open" && !appmw.AllowsPermission(c, permDirector) {
+		current, err := a.Store.GetRequisition(c.Request.Context(), id)
+		if err != nil {
+			writeStoreError(c, err)
+			return
+		}
+		if current.Status == "pending_approval" {
+			denyPermission(c, permDirector)
+			return
+		}
 	}
 	item, err := a.Store.SetRequisitionStatus(c.Request.Context(), id, body.Status,
 		a.resolveCallerEmployeeNo(c))
