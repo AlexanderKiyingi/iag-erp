@@ -50,42 +50,35 @@ RUN apk add --no-cache ca-certificates tzdata wget
 WORKDIR /app
 COPY --from=build-monorepo /erp /app/erp
 COPY --from=build-monorepo /erp-jobs /app/erp-jobs
-# The schema migrator ships with the service it migrates.
-#
-# config.Validate refuses AUTO_MIGRATE=true in production, so migrations run out
-# of band -- but `cmd/migrate` was never built into the image, so there was no
-# out-of-band path from the running environment either. The only way to apply a
-# migration was from somebody's laptop holding the production DATABASE_URL, and
-# migrations sat in the repo looking deployed while never running (which is
-# exactly what happened to 012).
-#
-# With this, an operator runs `/app/erp-migrate` as a one-off command against
-# the service's own DATABASE_URL. It shares the runner, the embedded .sql files
-# and the erp.schema_migrations ledger with the in-process path, takes the same
-# advisory lock, and is safe to run while the service is up and safe to re-run.
+# scripts/docker-entrypoint.sh applies pending migrations before the server
+# starts. The server itself keeps AUTO_MIGRATE=false, which config.Validate
+# requires in production. /app/erp-migrate can also be run by hand.
 COPY --from=build-monorepo /erp-migrate /app/erp-migrate
+COPY services/operations/erp/scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
 ENV PORT=4001 \
     GIN_MODE=release \
     AUTO_MIGRATE=false
 EXPOSE 4001
-HEALTHCHECK --interval=15s --timeout=5s --start-period=25s --retries=5 \
+HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=5 \
   CMD wget -q -O /dev/null http://127.0.0.1:4001/ready || exit 1
 USER nobody
-ENTRYPOINT ["/app/erp"]
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
 
 FROM alpine:3.21 AS standalone
 RUN apk add --no-cache ca-certificates tzdata wget
 WORKDIR /app
 COPY --from=build-standalone /erp /app/erp
 COPY --from=build-standalone /erp-jobs /app/erp-jobs
-# See the monorepo stage above: production cannot auto-migrate, so the migrator
-# has to be reachable from the deployed environment.
+# See the monorepo stage above.
 COPY --from=build-standalone /erp-migrate /app/erp-migrate
+COPY scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
 ENV PORT=4001 \
     GIN_MODE=release \
     AUTO_MIGRATE=false
 EXPOSE 4001
-HEALTHCHECK --interval=15s --timeout=5s --start-period=25s --retries=5 \
+HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=5 \
   CMD wget -q -O /dev/null http://127.0.0.1:4001/ready || exit 1
 USER nobody
-ENTRYPOINT ["/app/erp"]
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
