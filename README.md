@@ -47,8 +47,8 @@ Finance pays all staff money but holds no staff bank or mobile-money details; HR
 | GET | `/payee-accounts?status=pending` | view, change or confirm | Details by status, masked |
 | GET/POST | `/employees/:employee_no/payee-accounts` | `erp.view_payee_accounts` / `erp.change_payee_accounts` | A person's details and history, masked / enter new details (wait for confirmation) |
 | GET | `/payee-accounts/:id/review` | `erp.confirm_payee_accounts` | The whole number, to the confirmer only |
-| POST | `/payee-accounts/:id/decide` | `erp.confirm_payee_accounts` | `{approve, note}`; sending back needs a reason |
-| POST | `/payee-accounts/:id/withdraw` | `erp.change_payee_accounts` | Take back details still waiting |
+| POST | `/payee-accounts/:id/decide` | `erp.confirm_payee_accounts` | `{approve, note, sharedReason?}`; sending back needs a reason; confirming a shared number needs `sharedReason` |
+| POST | `/payee-accounts/:id/withdraw` | `erp.change_payee_accounts` or `..._site` (site-scoped) | Take back details still waiting |
 | POST | `/payee-accounts/:id/retire` | `erp.change_payee_accounts` | Stop paying to confirmed details (needs a reason) |
 | POST | `/payee-accounts/resend` | `erp.confirm_payee_accounts` | The backfill: every confirmed set is offered to Finance again |
 | GET | `/finance/staff-payees` | service client `FINANCE_CLIENT_ID` only | What Finance reads; empty with `enabled:false` while the switch is off |
@@ -57,14 +57,22 @@ Finance pays all staff money but holds no staff bank or mobile-money details; HR
 
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
-| GET/POST | `/casual-payee-accounts/:worker_no` | view / change | A casual worker's details and history, masked / enter new details |
+| GET/POST | `/casual-payee-accounts/:worker_no` | view / change or change_site | A casual worker's details and history, masked / enter new details |
 | GET | `/payee-batches?status=waiting` | any payee permission | Batches (`waiting`, `decided`, `all`) with counts |
-| POST | `/payee-batches` | change | `{site, note, entries:[{worker_no, method, provider, account_name, account_number, ...}]}`; one bad entry refuses the list and names the worker |
+| POST | `/payee-batches` | change or change_site | `{site, note, entries:[{worker_no, method, provider, account_name, account_number, ...}]}`; one bad entry refuses the list and names the worker |
 | GET | `/payee-batches/:id` | any payee permission | A batch and its entries, masked |
 | GET | `/payee-batches/:id/review` | confirm | Every waiting entry with the whole number, no-store; refused to the submitter and to a payee in it |
-| POST | `/payee-batches/:id/decide` | confirm | `{approve, note, rejected:[{id, note}]}`: confirm all but the rejected entries, or (`approve:false`) send everything back with a reason |
-| POST | `/payee-batches/:id/withdraw` | change | The submitter takes back what still waits |
+| POST | `/payee-batches/:id/decide` | confirm | `{approve, note, sharedReason?, sharedReasons?:[{id, reason}], rejected:[{id, note}]}`: confirm all but the rejected entries, or (`approve:false`) send everything back with a reason |
+| POST | `/payee-batches/:id/withdraw` | change or change_site | The submitter takes back what still waits |
 | POST | `/payee-batches/import-casual-mobile-money` | change | `{site?}`: one-off; reads the free-text `mobile_money` of working casuals without details into a pending batch; reports what it skipped |
+
+**A number two people hold is flagged, not blocked** (decision 2026-12-22). Entering details whose number matches another person's *pending or confirmed* details (judged on the fingerprint under the current and every previous key, nothing opened) is accepted; the entry shows `shared_number: true`. The confirmer's review (single and batch) adds `shared_with` (name, staff or worker number, kind, status) and `shared_note` ("this number is also held by Name (CW-0007)"), never an id. Confirming a flagged entry needs a non-empty `sharedReason` (`400`-style refusal otherwise, naming the holders); it is stored (`shared_reason`) and written to the payee events as `confirmed_shared_number`. For a batch, `sharedReason` covers every flagged entry and `sharedReasons:[{id, reason}]` gives one its own; one unexplained entry refuses the whole decision, naming it. Retired, superseded, withdrawn and rejected holders do not count; neither does the same person (a casual worker moved to a contract is the same person). A reason sent for a number nobody else holds is ignored.
+
+| Method | Path | Permission | Purpose |
+|---|---|---|---|
+| GET | `/payee-accounts/shared-numbers` | confirm | Every number held by two or more people with active details: masked last four, holders (name, number, kind, status, ref), each holder's `confirm_reason`. Never a whole number, fingerprint or id |
+
+**Site supervisors.** `erp.change_payee_accounts_site` lets a supervisor enter and withdraw details, and submit batches, **only for casual workers at the sites assigned to them** (site text is compared case-insensitively with the casual worker's `site` and the batch's `site`). Employees carry no site, so a site supervisor can never enter an employee's details, retire details, run the import, or confirm anything. `erp.change_payee_accounts` stays unscoped (central HR) and is the one that assigns sites: `GET /payee-sites`, `GET|PUT /employees/:employee_no/payee-sites` (`{sites:[...]}` replaces the list). The person is identified by staff number, the same way the service identifies who entered details. Each site added or removed is kept in `erp_staff_payee_site_events` with who did it. A supervisor with no sites assigned can enter nothing; a worker with no site recorded is central HR's to enter.
 
 The feed (`GET /finance/staff-payees`) gives every item `payeeKind` = `employee` or `casual`; `employee_no` carries the person's number for both (the `worker_no` for casuals). The single-entry routes (`/payee-accounts/:id/review|decide|withdraw|retire`) work on casual entries too.
 
@@ -78,7 +86,7 @@ The feed (`GET /finance/staff-payees`) gives every item `payeeKind` = `employee`
 
 Rotate by putting the new key in `STAFF_PAYEE_ENCRYPTION_KEY` and the old in `..._PREVIOUS`, restarting (boot re-seals every row under the new key and logs the counts), then removing `..._PREVIOUS`. Losing the key loses the numbers: keep it in the secrets store, never in the repo, and back it up apart from the database. Dropping the previous key before the restart that re-seals leaves those rows unreadable (boot says how many).
 
-Switch: `STAFF_PAYEE_SYNC_ENABLED` (default `false`). Off, HR can still enter and confirm details; nothing is served to Finance. The three new permissions (`erp.view_payee_accounts`, `erp.change_payee_accounts`, `erp.confirm_payee_accounts`) must be added to authentication's catalogue and the gateway's service permissions before anyone holds them.
+Switch: `STAFF_PAYEE_SYNC_ENABLED` (default `false`). Off, HR can still enter and confirm details; nothing is served to Finance. The four new permissions (`erp.view_payee_accounts`, `erp.change_payee_accounts`, `erp.change_payee_accounts_site`, `erp.confirm_payee_accounts`) must be added to authentication's catalogue and the gateway's service permissions before anyone holds them.
 
 ### Production orders
 
