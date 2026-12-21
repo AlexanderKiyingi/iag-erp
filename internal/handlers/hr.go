@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -85,6 +86,9 @@ func (a *API) ListEmployees(c *gin.Context) {
 		writeStoreError(c, err)
 		return
 	}
+	if err := a.Store.WithAnnualCarry(c.Request.Context(), items); err != nil {
+		log.Printf("leave carry for the employee list: %v", err)
+	}
 	c.JSON(http.StatusOK, gin.H{"items": items})
 }
 
@@ -97,7 +101,11 @@ func (a *API) GetEmployee(c *gin.Context) {
 		writeStoreError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, item)
+	one := []store.Employee{*item}
+	if err := a.Store.WithAnnualCarry(c.Request.Context(), one); err != nil {
+		log.Printf("leave carry for employee %s: %v", item.EmployeeNo, err)
+	}
+	c.JSON(http.StatusOK, one[0])
 }
 
 func (a *API) GetEmployeeByOperatorRef(c *gin.Context) {

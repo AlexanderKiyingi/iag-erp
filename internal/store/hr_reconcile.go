@@ -2,12 +2,9 @@ package store
 
 import (
 	"context"
-	"errors"
-	"math"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 )
 
 // How a leave request is checked against a balance.
@@ -42,8 +39,14 @@ type LeaveBalance struct {
 	// RemainingDays is the entitlement basis: opening + entitled − taken.
 	RemainingDays float64 `json:"remaining_days"`
 
-	// OpeningDays is last year's unused balance, capped by policy.
+	// OpeningDays is what still counts of the days carried in from last year
+	// under the leave policy: CarriedDays less LapsedDays.
 	OpeningDays float64 `json:"opening_days"`
+	// CarriedDays is what was carried in; LapsedDays what of it was not taken
+	// before CarriedExpiresOn and no longer counts (migration 033).
+	CarriedDays      float64 `json:"carried_days"`
+	LapsedDays       float64 `json:"lapsed_days"`
+	CarriedExpiresOn *string `json:"carried_expires_on"`
 	// EarnedDays is entitlement accrued to date, pro-rated for service.
 	EarnedDays float64 `json:"earned_days"`
 	// TakenDays is approved days falling in the year.
@@ -141,7 +144,7 @@ func (s *Store) GetLeaveBalance(ctx context.Context, employeeNo, leaveTypeCode s
 		bal                LeaveBalance
 		hire               *time.Time
 		paid               bool
-		carryOverMax       float64
+		leaveTypeID        uuid.UUID
 		accruesAfterMonths int
 	)
 	bal.EmployeeNo = employeeNo
@@ -150,10 +153,10 @@ func (s *Store) GetLeaveBalance(ctx context.Context, employeeNo, leaveTypeCode s
 
 	err := s.pool.QueryRow(ctx, `
 		SELECT e.id, e.hire_date, lt.days_per_year, lt.paid,
-		       lt.carry_over_max_days, lt.accrues_after_months
+		       lt.id, lt.accrues_after_months
 		FROM erp_employees e, erp_leave_types lt
 		WHERE e.employee_no = $1 AND lt.code = $2`, employeeNo, leaveTypeCode).
-		Scan(&bal.EmployeeID, &hire, &bal.EntitledDays, &paid, &carryOverMax, &accruesAfterMonths)
+		Scan(&bal.EmployeeID, &hire, &bal.EntitledDays, &paid, &leaveTypeID, &accruesAfterMonths)
 	if err != nil {
 		return nil, ErrNotFound
 	}
@@ -179,19 +182,13 @@ func (s *Store) GetLeaveBalance(ctx context.Context, employeeNo, leaveTypeCode s
 		bal.EarnedDays = earnedToDate(bal.EntitledDays, hire.UTC(), accruesAfterMonths, asOf)
 	}
 
-	if carryOverMax > 0 {
-		var prior float64
-		err := s.pool.QueryRow(ctx, `
-			SELECT COALESCE(opening_days + earned_days - taken_days, 0)
-			FROM erp_leave_balances
-			WHERE employee_id = $1 AND accrual_year = $2
-			  AND leave_type_id = (SELECT id FROM erp_leave_types WHERE code = $3)`,
-			bal.EmployeeID, year-1, leaveTypeCode).Scan(&prior)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		bal.OpeningDays = math.Max(0, math.Min(prior, carryOverMax))
+	// Carry-over: the same calculation the stored balance uses (leave_carry.go).
+	carry, err := leaveCarryFor(ctx, s.pool, bal.EmployeeID, leaveTypeID, year, asOf)
+	if err != nil {
+		return nil, err
 	}
+	bal.OpeningDays = carry.Usable
+	bal.CarriedDays, bal.LapsedDays, bal.CarriedExpiresOn = carry.Days, carry.Lapsed, carry.ExpiresOn
 
 	// Entitlement basis: what may still be booked this year.
 	bal.RemainingDays = bal.OpeningDays + bal.EntitledDays - bal.TakenDays

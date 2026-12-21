@@ -112,20 +112,14 @@ func (s *Store) RecomputeLeaveBalanceTx(
 		return nil, err
 	}
 
-	// Carry-over: last year's unused balance, capped by policy. A cap of zero
-	// means leave expires at year end.
-	if carryOverMax > 0 {
-		var prior float64
-		err := tx.QueryRow(ctx, `
-			SELECT COALESCE(opening_days + earned_days - taken_days, 0)
-			FROM erp_leave_balances
-			WHERE employee_id = $1 AND leave_type_id = $2 AND accrual_year = $3`,
-			employeeID, leaveTypeID, bal.Year-1).Scan(&prior)
-		if err != nil && err != pgx.ErrNoRows {
-			return nil, err
-		}
-		bal.OpeningDays = math.Max(0, math.Min(prior, carryOverMax))
+	// Carry-over: what was brought in from last year under the leave policy,
+	// less what lapsed untaken (leave_carry.go).
+	carry, err := leaveCarryFor(ctx, tx, employeeID, leaveTypeID, bal.Year, asOf)
+	if err != nil {
+		return nil, err
 	}
+	bal.OpeningDays = carry.Usable
+	bal.CarriedDays, bal.LapsedDays, bal.CarriedExpiresOn = carry.Days, carry.Lapsed, carry.ExpiresOn
 
 	bal.BalanceDays = bal.OpeningDays + bal.EarnedDays - bal.TakenDays
 	return &bal, s.upsertLeaveBalanceTx(ctx, tx, leaveTypeID, bal)

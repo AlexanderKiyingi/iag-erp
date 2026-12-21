@@ -53,6 +53,30 @@ type Employee struct {
 	Attrs             map[string]any `json:"attrs"`
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
+	// LeaveCarry is annual leave carried into this year, as the service works
+	// it out (leave_carry.go). Set on the employee list and record only.
+	LeaveCarry *LeaveCarry `json:"leave_carry,omitempty"`
+}
+
+// WithAnnualCarry sets LeaveCarry on each employee. A failure leaves it unset
+// rather than failing the list: the figure is a convenience there, and the
+// request check reads it for itself.
+func (s *Store) WithAnnualCarry(ctx context.Context, employees []Employee) error {
+	ids := make([]uuid.UUID, 0, len(employees))
+	for _, e := range employees {
+		ids = append(ids, e.ID)
+	}
+	carry, err := s.AnnualCarry(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range employees {
+		if c, ok := carry[employees[i].EmployeeNo]; ok {
+			c := c
+			employees[i].LeaveCarry = &c
+		}
+	}
+	return nil
 }
 
 type LeaveType struct {
