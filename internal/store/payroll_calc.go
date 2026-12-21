@@ -58,10 +58,10 @@ func ValidProRata(m string) bool {
 //
 // fixed_30 and calendar_days follow Finance and the HR app exactly, including
 // their rounding order: the daily rate is rounded to a whole shilling first,
-// then multiplied by the days worked and rounded again. So even a month with no
-// unpaid leave pays round(basic ÷ 30) × 30, which can be a few shillings under a
-// basic that 30 does not divide. Days worked never exceed the days in the
-// period and never go below zero.
+// then multiplied by the days worked and rounded again. A month with no unpaid
+// leave pays the contracted basic itself, not round(basic ÷ 30) × 30 (decision
+// 2026-12-22). Days worked never exceed the days in the period and never go
+// below zero.
 func earnedBasic(in PayslipInput) float64 {
 	switch in.ProRata {
 	case ProRataWorkingDays:
@@ -76,6 +76,10 @@ func earnedBasic(in PayslipInput) float64 {
 			period = in.CalendarDays
 		}
 		worked := math.Max(0, math.Min(period, period-math.Max(0, in.UnpaidCalendar)))
+		if worked >= period {
+			// A full period pays the contracted basic itself (decision 2026-12-22).
+			return roundShillings(math.Max(0, in.MonthlyBasic))
+		}
 		daily := roundShillings(math.Max(0, in.MonthlyBasic) / period)
 		return roundShillings(daily * worked)
 	}

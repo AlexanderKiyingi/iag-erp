@@ -1330,7 +1330,7 @@
    "monthly_basic": 750001,
    "unpaid_days": 0,
    "days_in_period": 30,
-   "adjusted_basic": 750000,
+   "adjusted_basic": 750001,
    "paye_whole": 113250,
    "nssf_employee_whole": 37500,
    "nssf_employer_whole": 75000
@@ -1402,10 +1402,10 @@
    "monthly_basic": 1000000,
    "unpaid_days": 0,
    "days_in_period": 30,
-   "adjusted_basic": 999990,
-   "paye_whole": 188247,
+   "adjusted_basic": 1000000,
+   "paye_whole": 188250,
    "nssf_employee_whole": 50000,
-   "nssf_employer_whole": 99999
+   "nssf_employer_whole": 100000
   },
   {
    "name": "2026-07 resident basic 1,000,000 unpaid 1",
@@ -1474,10 +1474,10 @@
    "monthly_basic": 1234567,
    "unpaid_days": 0,
    "days_in_period": 30,
-   "adjusted_basic": 1234560,
-   "paye_whole": 258618,
+   "adjusted_basic": 1234567,
+   "paye_whole": 258620,
    "nssf_employee_whole": 61728,
-   "nssf_employer_whole": 123456
+   "nssf_employer_whole": 123457
   },
   {
    "name": "2026-07 resident basic 1,234,567 unpaid 1",
@@ -1540,5 +1540,5 @@
    "nssf_employer_whole": 0
   }
  ],
- "_comment_unpaid": "unpaid_leave_cases: IAG uses the fixed 30-day method (decision 2026-12-22): daily rate = round(basic / 30) to a whole shilling; adjusted_basic = round(daily rate * (30 - unpaid_days)); then PAYE and NSSF on adjusted_basic, all in whole shillings, half up. Note a month with no unpaid days is round(basic/30)*30, not basic itself. Derived by tools/script from the rule and the 2026-07 marginal slices, not from an engine. Fractional days are allowed."
+ "_comment_unpaid": "unpaid_leave_cases: IAG uses the fixed 30-day method (decision 2026-12-22): daily rate = round(basic / 30) to a whole shilling; adjusted_basic = round(daily rate * (30 - unpaid_days)); then PAYE and NSSF on adjusted_basic, all in whole shillings, half up. A month with no unpaid days pays basic itself (decision 2026-12-22). Derived by tools/script from the rule and the 2026-07 marginal slices, not from an engine. Fractional days are allowed."
 }

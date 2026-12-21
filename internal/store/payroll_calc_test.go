@@ -345,8 +345,8 @@ func TestEarnedBasicByMethod(t *testing.T) {
 		cal    float64 // calendar days
 		want   float64
 	}{
-		{"fixed_30 default, no leave: daily rate rounds first", "", 0, 0, 1234560}, // 41,152 x 30
-		{"fixed_30 explicit", ProRataFixed30, 0, 0, 1234560},
+		{"fixed_30 default, no leave pays the basic itself", "", 0, 0, 1234567},
+		{"fixed_30 explicit", ProRataFixed30, 0, 0, 1234567},
 		{"fixed_30 10 calendar days", ProRataFixed30, 5, 10, 823040}, // 41,152 x 20
 		{"fixed_30 half day", ProRataFixed30, 0, 2.5, 1131680},       // 41,152 x 27.5 = 1,131,680
 		{"fixed_30 more unpaid than the month pays nothing", ProRataFixed30, 0, 45, 0},
