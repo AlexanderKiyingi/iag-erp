@@ -124,6 +124,9 @@ func (s *Store) SubmitPayeeBatch(ctx context.Context, in PayeeBatchInput, actorN
 	if strings.TrimSpace(actorNo) == "" {
 		return PayeeBatchDetail{}, ErrForbidden
 	}
+	if _, err := s.payeeKeyring(false); err != nil {
+		return PayeeBatchDetail{}, err
+	}
 	in.Site, in.Note = strings.TrimSpace(in.Site), strings.TrimSpace(in.Note)
 	if in.Site == "" {
 		return PayeeBatchDetail{}, refuse("say which site this list is for")
@@ -162,7 +165,7 @@ func (s *Store) SubmitPayeeBatch(ctx context.Context, in PayeeBatchInput, actorN
 			if site != "" && !strings.EqualFold(site, in.Site) {
 				return refuse("%s works at %s, not %s", who.no, site, in.Site)
 			}
-			if _, err := insertPayee(ctx, tx, who, cleaned[i], actorNo, &batchID, ""); err != nil {
+			if _, err := s.insertPayee(ctx, tx, who, cleaned[i], actorNo, &batchID, ""); err != nil {
 				return forWorker(who.no, err)
 			}
 		}
@@ -295,8 +298,11 @@ func (s *Store) ReviewPayeeBatch(ctx context.Context, id uuid.UUID, actorNo stri
 		if err != nil {
 			return err
 		}
-		for _, e := range entries {
-			if err := payeeEvent(ctx, tx, e.ID, "reviewed", actorNo, ""); err != nil {
+		for i := range entries {
+			if err := s.reveal(&entries[i]); err != nil {
+				return err
+			}
+			if err := payeeEvent(ctx, tx, entries[i].ID, "reviewed", actorNo, ""); err != nil {
 				return err
 			}
 		}
@@ -316,6 +322,11 @@ func (s *Store) DecidePayeeBatch(ctx context.Context, id uuid.UUID, approve bool
 	}
 	if !approve && note == "" {
 		return PayeeBatchResult{}, refuse("say why, so whoever entered them knows what to correct")
+	}
+	if approve {
+		if _, err := s.payeeKeyring(false); err != nil {
+			return PayeeBatchResult{}, err
+		}
 	}
 	reasons := map[uuid.UUID]string{}
 	for _, r := range rejected {
@@ -481,6 +492,9 @@ func (s *Store) ImportCasualMobileMoney(ctx context.Context, site, actorNo strin
 	if strings.TrimSpace(actorNo) == "" {
 		return PayeeImportResult{}, ErrForbidden
 	}
+	if _, err := s.payeeKeyring(false); err != nil {
+		return PayeeImportResult{}, err
+	}
 	res := PayeeImportResult{Skipped: []ImportSkip{}}
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT c.worker_no, c.name, c.mobile_money FROM erp_casual_workers c
@@ -528,7 +542,7 @@ func (s *Store) ImportCasualMobileMoney(ctx context.Context, site, actorNo strin
 			if err != nil {
 				return err
 			}
-			if _, err := insertPayee(ctx, tx, who, in, actorNo, &batchID, "imported from free text"); err != nil {
+			if _, err := s.insertPayee(ctx, tx, who, in, actorNo, &batchID, "imported from free text"); err != nil {
 				return err
 			}
 			res.Imported++

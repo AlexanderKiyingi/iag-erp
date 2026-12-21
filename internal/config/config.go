@@ -84,6 +84,13 @@ type Config struct {
 	// details (decision 2026-12-22). Entering and confirming work either way;
 	// nothing leaves HR until this is on. Off by default.
 	StaffPayeeSync bool
+	// StaffPayeeEncryptionKey seals staff account numbers and wallet phones in
+	// the database (AES-256-GCM): 32 random bytes, base64 (openssl rand -base64 32).
+	// Unset, the service runs but refuses to enter or confirm payment details.
+	// The previous key is only for opening what an earlier key sealed while a
+	// rotation runs.
+	StaffPayeeEncryptionKey         string
+	StaffPayeeEncryptionKeyPrevious string
 }
 
 func Load() (*Config, error) {
@@ -96,38 +103,40 @@ func Load() (*Config, error) {
 	}
 
 	c := &Config{
-		Environment:              env,
-		ServiceName:              getenv("SERVICE_NAME", "erp"),
-		Port:                     getenv("PORT", "4001"),
-		LogLevel:                 getenv("LOG_LEVEL", "info"),
-		DatabaseURL:              strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		AutoMigrate:              getenv("AUTO_MIGRATE", "true") != "false",
-		AuthMode:                 authMode,
-		JWTIssuer:                getenv("JWT_ISSUER", "http://localhost:3001"),
-		JWKSURL:                  getenv("JWKS_URL", "http://localhost:3001/.well-known/jwks.json"),
-		Audience:                 getenv("AUDIENCE", "iag.erp"),
-		ServiceClientID:          getenv("SERVICE_CLIENT_ID", "iag-erp"),
-		ServiceClientSecret:      os.Getenv("SERVICE_CLIENT_SECRET"),
-		CORSOrigins:              splitCSV(corsenv.Allowlist("http://localhost:3000,http://localhost:8080")),
-		GatewayAPIPrefix:         getenv("GATEWAY_API_PREFIX", "/api/v1/erp"),
-		KafkaBrokers:             splitCSV(getenv("KAFKA_BROKERS", "")),
-		KafkaClientID:            getenv("KAFKA_CLIENT_ID", "iag-erp"),
-		KafkaOperationsTopic:     getenv("KAFKA_OPERATIONS_TOPIC", "iag.operations"),
-		KafkaNotificationsTopic:  getenv("KAFKA_NOTIFICATIONS_TOPIC", "iag.notifications"),
-		EventBusEnabled:          getenv("EVENT_BUS_ENABLED", "true") != "false",
-		HRBirthdayNotifyEmails:   splitCSV(getenv("HR_BIRTHDAY_NOTIFY_EMAILS", "")),
-		HRBirthdayDepartmentCode: getenv("HR_BIRTHDAY_DEPARTMENT_CODE", "HR"),
-		AppName:                  getenv("APP_NAME", "IAG Platform"),
-		HRAppURL:                 strings.TrimRight(getenv("HR_APP_URL", ""), "/"),
-		UpstreamWarehouse:        strings.TrimRight(strings.TrimSpace(os.Getenv("UPSTREAM_WAREHOUSE")), "/"),
-		StaffPaymentsInFinance:   getenv("STAFF_PAYMENTS_IN_FINANCE", "false") == "true",
-		FinanceClientID:          strings.TrimSpace(getenv("FINANCE_CLIENT_ID", "iag-finance")),
-		StaffPayeeSync:           getenv("STAFF_PAYEE_SYNC_ENABLED", "false") == "true",
-		HRScopeEnforced:          getenv("HR_SCOPE_ENFORCED", "false") == "true",
-		HRWorkWeek:               getenv("HR_WORK_WEEK", "1,2,3,4,5"),
-		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),
-		PayrollEnabled:           getenv("PAYROLL_ENABLED", "false") == "true",
-		EmployeeGroupSync:        getenv("EMPLOYEE_GROUP_SYNC", "false") == "true",
+		Environment:                     env,
+		ServiceName:                     getenv("SERVICE_NAME", "erp"),
+		Port:                            getenv("PORT", "4001"),
+		LogLevel:                        getenv("LOG_LEVEL", "info"),
+		DatabaseURL:                     strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		AutoMigrate:                     getenv("AUTO_MIGRATE", "true") != "false",
+		AuthMode:                        authMode,
+		JWTIssuer:                       getenv("JWT_ISSUER", "http://localhost:3001"),
+		JWKSURL:                         getenv("JWKS_URL", "http://localhost:3001/.well-known/jwks.json"),
+		Audience:                        getenv("AUDIENCE", "iag.erp"),
+		ServiceClientID:                 getenv("SERVICE_CLIENT_ID", "iag-erp"),
+		ServiceClientSecret:             os.Getenv("SERVICE_CLIENT_SECRET"),
+		CORSOrigins:                     splitCSV(corsenv.Allowlist("http://localhost:3000,http://localhost:8080")),
+		GatewayAPIPrefix:                getenv("GATEWAY_API_PREFIX", "/api/v1/erp"),
+		KafkaBrokers:                    splitCSV(getenv("KAFKA_BROKERS", "")),
+		KafkaClientID:                   getenv("KAFKA_CLIENT_ID", "iag-erp"),
+		KafkaOperationsTopic:            getenv("KAFKA_OPERATIONS_TOPIC", "iag.operations"),
+		KafkaNotificationsTopic:         getenv("KAFKA_NOTIFICATIONS_TOPIC", "iag.notifications"),
+		EventBusEnabled:                 getenv("EVENT_BUS_ENABLED", "true") != "false",
+		HRBirthdayNotifyEmails:          splitCSV(getenv("HR_BIRTHDAY_NOTIFY_EMAILS", "")),
+		HRBirthdayDepartmentCode:        getenv("HR_BIRTHDAY_DEPARTMENT_CODE", "HR"),
+		AppName:                         getenv("APP_NAME", "IAG Platform"),
+		HRAppURL:                        strings.TrimRight(getenv("HR_APP_URL", ""), "/"),
+		UpstreamWarehouse:               strings.TrimRight(strings.TrimSpace(os.Getenv("UPSTREAM_WAREHOUSE")), "/"),
+		StaffPaymentsInFinance:          getenv("STAFF_PAYMENTS_IN_FINANCE", "false") == "true",
+		FinanceClientID:                 strings.TrimSpace(getenv("FINANCE_CLIENT_ID", "iag-finance")),
+		StaffPayeeSync:                  getenv("STAFF_PAYEE_SYNC_ENABLED", "false") == "true",
+		StaffPayeeEncryptionKey:         strings.TrimSpace(os.Getenv("STAFF_PAYEE_ENCRYPTION_KEY")),
+		StaffPayeeEncryptionKeyPrevious: strings.TrimSpace(os.Getenv("STAFF_PAYEE_ENCRYPTION_KEY_PREVIOUS")),
+		HRScopeEnforced:                 getenv("HR_SCOPE_ENFORCED", "false") == "true",
+		HRWorkWeek:                      getenv("HR_WORK_WEEK", "1,2,3,4,5"),
+		HRLeaveCheckBasis:               strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),
+		PayrollEnabled:                  getenv("PAYROLL_ENABLED", "false") == "true",
+		EmployeeGroupSync:               getenv("EMPLOYEE_GROUP_SYNC", "false") == "true",
 	}
 
 	interval, err := time.ParseDuration(getenv("EMPLOYEE_GROUP_SYNC_INTERVAL", "15m"))

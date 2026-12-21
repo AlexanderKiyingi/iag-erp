@@ -80,6 +80,7 @@ func newDesks(t *testing.T) *desks {
 		t.Fatal(err)
 	}
 	st := store.New(pool)
+	st.SetPayeeKeys(testPayeeKeys(t))
 	d := &desks{t: t, ctx: ctx, pool: pool, st: st, key: key, prefix: "D" + strings.ToUpper(uuid.NewString()[:8])}
 	d.api = &API{Cfg: &config.Config{ServiceName: "erp-test", FinanceClientID: "iag-finance"}, Store: st}
 	d.router = NewRouter(RouterDeps{API: d.api, StrictRBAC: true,

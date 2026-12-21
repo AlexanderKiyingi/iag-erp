@@ -3,12 +3,15 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"iag-erp/backend/internal/payeecrypto"
 )
 
 // Where staff money is paid to (decision 2026-12-22; migration 037).
@@ -18,6 +21,29 @@ import (
 // confirmed by another, and Finance reads the confirmed sets with its own
 // service sign-in. Browsers never get a whole account number except the
 // confirmer, once, on the review screen; every other answer shows the last four.
+
+// PayeeKeyMissing is why details cannot be stored or read: the encryption key
+// is not set (or is not a usable key). Nothing is ever stored in the clear
+// instead. The HTTP answer is a plain 503.
+type PayeeKeyMissing struct{ Reading bool }
+
+func (e PayeeKeyMissing) Error() string {
+	if e.Reading {
+		return "payee details can't be read until the encryption key is set"
+	}
+	return "payee details can't be stored until the encryption key is set"
+}
+
+// SetPayeeKeys gives the service the key account numbers are sealed with.
+// Without one, entering and confirming details are refused.
+func (s *Store) SetPayeeKeys(k *payeecrypto.Keyring) { s.payeeKeys = k }
+
+func (s *Store) payeeKeyring(reading bool) (*payeecrypto.Keyring, error) {
+	if s.payeeKeys == nil {
+		return nil, PayeeKeyMissing{Reading: reading}
+	}
+	return s.payeeKeys, nil
+}
 
 // SetStaffPayeeSync switches the feed Finance reads on. Called once at boot.
 func (s *Store) SetStaffPayeeSync(on bool) { s.staffPayeeSync = on }
@@ -66,6 +92,9 @@ type PayeeAccount struct {
 	DecidedAt     *time.Time `json:"decided_at,omitempty"`
 	DecisionNote  string     `json:"decision_note"`
 	ConfirmedAt   *time.Time `json:"confirmed_at,omitempty"`
+	// enc is the sealed number, legacy a plaintext one from before sealing
+	// (emptied at boot once the key is set). Neither is ever sent.
+	enc, legacy string
 	// linkedEmployeeNo is the staff number of a casual worker who has been
 	// moved to a contract: they may not confirm their own details either.
 	linkedEmployeeNo string
@@ -97,14 +126,6 @@ type PayeeFeedItem struct {
 	Provider      string    `json:"provider"`
 	Currency      string    `json:"currency"`
 	ConfirmedAt   time.Time `json:"confirmed_at"`
-}
-
-func maskNumber(n string) (masked, last4 string) {
-	n = strings.TrimSpace(n)
-	if len(n) <= 4 {
-		return strings.Repeat("*", len(n)), ""
-	}
-	return "****" + n[len(n)-4:], n[len(n)-4:]
 }
 
 // digitsOnly keeps a number's digits: a phone typed as +256 771 234 567.
@@ -179,7 +200,8 @@ func (in PayeeAccountInput) clean() (PayeeAccountInput, error) {
 const payeeCols = `a.id, a.ref, COALESCE(e.employee_no, c.worker_no), COALESCE(TRIM(e.first_name || ' ' || e.last_name), c.name),
 	CASE WHEN a.casual_id IS NULL THEN 'employee' ELSE 'casual' END, COALESCE(ce.employee_no, ''), COALESCE(b.ref, ''),
 	a.method, a.bank_name, a.branch,
-	a.account_name, a.account_number, a.swift_bic, a.provider, a.currency, a.status,
+	a.account_name, COALESCE(a.account_enc, ''), COALESCE(a.account_number, ''),
+	COALESCE(NULLIF(a.account_last4, ''), RIGHT(COALESCE(a.account_number, ''), 4)), a.swift_bic, a.provider, a.currency, a.status,
 	a.entered_by_employee_no, COALESCE(TRIM(eb.first_name || ' ' || eb.last_name), ''),
 	a.entered_at, a.decided_by_employee_no, COALESCE(TRIM(db.first_name || ' ' || db.last_name), ''),
 	a.decided_at, a.decision_note, a.confirmed_at`
@@ -195,12 +217,12 @@ const payeeFrom = `FROM erp_staff_payee_accounts a LEFT JOIN erp_employees e ON 
 func scanPayee(row pgx.Row) (PayeeAccountFull, error) {
 	var f PayeeAccountFull
 	a := &f.PayeeAccount
-	var full string
-	err := row.Scan(&a.ID, &a.Ref, &a.EmployeeNo, &a.EmployeeName, &a.PayeeKind, &a.linkedEmployeeNo, &a.BatchRef, &a.Method, &a.BankName, &a.Branch, &a.AccountName, &full,
+	err := row.Scan(&a.ID, &a.Ref, &a.EmployeeNo, &a.EmployeeName, &a.PayeeKind, &a.linkedEmployeeNo, &a.BatchRef, &a.Method, &a.BankName, &a.Branch, &a.AccountName, &a.enc, &a.legacy, &a.AccountLast4,
 		&a.SwiftBIC, &a.Provider, &a.Currency, &a.Status, &a.EnteredBy, &a.EnteredByName, &a.EnteredAt,
 		&a.DecidedBy, &a.DecidedByName, &a.DecidedAt, &a.DecisionNote, &a.ConfirmedAt)
-	a.AccountNumber, a.AccountLast4 = maskNumber(full)
-	f.FullAccountNumber = full
+	if a.AccountLast4 != "" {
+		a.AccountNumber = "****" + a.AccountLast4
+	}
 	return f, err
 }
 
@@ -228,21 +250,29 @@ func (w payeeWho) column() string {
 
 // insertPayee records details waiting to be confirmed, inside a transaction
 // that already holds a lock on the person. One change waits at a time, and
-// the details already confirmed are refused as no change.
-func insertPayee(ctx context.Context, tx pgx.Tx, who payeeWho, in PayeeAccountInput, actorNo string, batchID *uuid.UUID, note string) (uuid.UUID, error) {
+// the details already confirmed are refused as no change. The number is sealed
+// before it touches the database; only its last four and a keyed fingerprint
+// are kept beside it.
+func (s *Store) insertPayee(ctx context.Context, tx pgx.Tx, who payeeWho, in PayeeAccountInput, actorNo string, batchID *uuid.UUID, note string) (uuid.UUID, error) {
+	keys, err := s.payeeKeyring(false)
+	if err != nil {
+		return uuid.Nil, err
+	}
 	var waiting string
-	err := tx.QueryRow(ctx, `SELECT ref FROM erp_staff_payee_accounts WHERE `+who.column()+` = $1 AND status = 'pending'`, who.id).Scan(&waiting)
+	err = tx.QueryRow(ctx, `SELECT ref FROM erp_staff_payee_accounts WHERE `+who.column()+` = $1 AND status = 'pending'`, who.id).Scan(&waiting)
 	if err == nil {
 		return uuid.Nil, refuse("%s is already waiting to be confirmed; have it confirmed or withdraw it first", waiting)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, err
 	}
+	// "The same details" is judged on the fingerprint, under every key held, so
+	// nothing is opened.
 	var same bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM erp_staff_payee_accounts WHERE `+who.column()+` = $1 AND status = 'confirmed'
-		AND method = $2 AND bank_name = $3 AND branch = $4 AND account_name = $5 AND account_number = $6 AND swift_bic = $7
-		AND provider = $8 AND currency = $9)`, who.id, in.Method, in.BankName, in.Branch, in.AccountName, in.AccountNumber,
-		in.SwiftBIC, in.Provider, in.Currency).Scan(&same); err != nil {
+		AND method = $2 AND bank_name = $3 AND branch = $4 AND account_name = $5 AND (account_hash = ANY($6) OR account_number = $10)
+		AND swift_bic = $7 AND provider = $8 AND currency = $9)`, who.id, in.Method, in.BankName, in.Branch, in.AccountName,
+		keys.Hashes(in.AccountNumber), in.SwiftBIC, in.Provider, in.Currency, in.AccountNumber).Scan(&same); err != nil {
 		return uuid.Nil, err
 	}
 	if same {
@@ -258,14 +288,41 @@ func insertPayee(ctx context.Context, tx pgx.Tx, who payeeWho, in PayeeAccountIn
 	} else {
 		emp = &who.id
 	}
-	var id uuid.UUID
-	if err := tx.QueryRow(ctx, `INSERT INTO erp_staff_payee_accounts (ref, employee_id, casual_id, batch_id, method, bank_name, branch,
-		account_name, account_number, swift_bic, provider, currency, entered_by_employee_no)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`, ref, emp, cas, batchID, in.Method, in.BankName,
-		in.Branch, in.AccountName, in.AccountNumber, in.SwiftBIC, in.Provider, in.Currency, actorNo).Scan(&id); err != nil {
+	id := uuid.New()
+	sealed, err := keys.Encrypt(in.AccountNumber, id.String())
+	if err != nil {
+		return uuid.Nil, err
+	}
+	last4 := in.AccountNumber
+	if len(last4) > 4 {
+		last4 = last4[len(last4)-4:]
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO erp_staff_payee_accounts (id, ref, employee_id, casual_id, batch_id, method, bank_name, branch,
+		account_name, account_enc, account_last4, account_hash, swift_bic, provider, currency, entered_by_employee_no)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`, id, ref, emp, cas, batchID, in.Method, in.BankName,
+		in.Branch, in.AccountName, sealed, last4, keys.Hash(in.AccountNumber), in.SwiftBIC, in.Provider, in.Currency, actorNo); err != nil {
 		return uuid.Nil, err
 	}
 	return id, payeeEvent(ctx, tx, id, "entered", actorNo, note)
+}
+
+// reveal opens the whole number for a caller that may show it: the confirmer's
+// review and Finance's feed, nowhere else.
+func (s *Store) reveal(f *PayeeAccountFull) error {
+	if f.enc == "" {
+		f.FullAccountNumber = f.legacy
+		return nil
+	}
+	keys, err := s.payeeKeyring(true)
+	if err != nil {
+		return err
+	}
+	n, err := keys.Decrypt(f.enc, f.ID.String())
+	if err != nil {
+		return fmt.Errorf("the number of %s cannot be opened: %w", f.Ref, err)
+	}
+	f.FullAccountNumber = n
+	return nil
 }
 
 func payeeByID(ctx context.Context, q querier, id uuid.UUID) (PayeeAccountFull, error) {
@@ -277,6 +334,9 @@ func payeeByID(ctx context.Context, q querier, id uuid.UUID) (PayeeAccountFull, 
 func (s *Store) EnterPayeeAccount(ctx context.Context, employeeNo string, in PayeeAccountInput, actorNo string) (PayeeAccount, error) {
 	if strings.TrimSpace(actorNo) == "" {
 		return PayeeAccount{}, ErrForbidden
+	}
+	if _, err := s.payeeKeyring(false); err != nil {
+		return PayeeAccount{}, err
 	}
 	in, err := in.clean()
 	if err != nil {
@@ -291,7 +351,7 @@ func (s *Store) EnterPayeeAccount(ctx context.Context, employeeNo string, in Pay
 			}
 			return err
 		}
-		id, err := insertPayee(ctx, tx, who, in, actorNo, nil, "")
+		id, err := s.insertPayee(ctx, tx, who, in, actorNo, nil, "")
 		if err != nil {
 			return err
 		}
@@ -328,6 +388,9 @@ func (s *Store) EnterCasualPayeeAccount(ctx context.Context, workerNo string, in
 	if strings.TrimSpace(actorNo) == "" {
 		return PayeeAccount{}, ErrForbidden
 	}
+	if _, err := s.payeeKeyring(false); err != nil {
+		return PayeeAccount{}, err
+	}
 	in, err := in.clean()
 	if err != nil {
 		return PayeeAccount{}, err
@@ -338,7 +401,7 @@ func (s *Store) EnterCasualPayeeAccount(ctx context.Context, workerNo string, in
 		if err != nil {
 			return err
 		}
-		id, err := insertPayee(ctx, tx, who, in, actorNo, nil, "")
+		id, err := s.insertPayee(ctx, tx, who, in, actorNo, nil, "")
 		if err != nil {
 			return err
 		}
@@ -411,6 +474,9 @@ func (s *Store) ReviewPayeeAccount(ctx context.Context, id uuid.UUID, actorNo st
 		if why := confirmerConflict(f.PayeeAccount, actorNo); why != "" {
 			return refuse("%s", why)
 		}
+		if err := s.reveal(&f); err != nil {
+			return err
+		}
 		out = f
 		return payeeEvent(ctx, tx, id, "reviewed", actorNo, "")
 	})
@@ -452,6 +518,11 @@ func (s *Store) DecidePayeeAccount(ctx context.Context, id uuid.UUID, approve bo
 	}
 	if !approve && note == "" {
 		return PayeeAccount{}, refuse("say why, so whoever entered them knows what to correct")
+	}
+	if approve {
+		if _, err := s.payeeKeyring(false); err != nil {
+			return PayeeAccount{}, err
+		}
 	}
 	var out PayeeAccount
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
@@ -572,10 +643,13 @@ func (s *Store) FinancePayees(ctx context.Context, after int64, limit int) ([]Pa
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
+	if _, err := s.payeeKeyring(true); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT a.seq, CASE WHEN a.casual_id IS NULL THEN 'employee' ELSE 'casual' END, COALESCE(e.employee_no, c.worker_no),
+		SELECT a.id, COALESCE(a.account_enc, ''), COALESCE(a.account_number, ''), a.seq, CASE WHEN a.casual_id IS NULL THEN 'employee' ELSE 'casual' END, COALESCE(e.employee_no, c.worker_no),
 		       COALESCE(TRIM(e.first_name || ' ' || e.last_name), c.name), a.ref, a.status = 'confirmed', a.method, a.bank_name,
-		       a.branch, a.account_name, a.account_number, a.swift_bic, a.provider, a.currency, a.confirmed_at
+		       a.branch, a.account_name, a.swift_bic, a.provider, a.currency, a.confirmed_at
 		FROM erp_staff_payee_accounts a LEFT JOIN erp_employees e ON e.id = a.employee_id
 		LEFT JOIN erp_casual_workers c ON c.id = a.casual_id
 		WHERE a.seq > $1 AND a.status IN ('confirmed', 'retired') ORDER BY a.seq LIMIT $2`, after, limit)
@@ -585,11 +659,105 @@ func (s *Store) FinancePayees(ctx context.Context, after int64, limit int) ([]Pa
 	defer rows.Close()
 	for rows.Next() {
 		var i PayeeFeedItem
-		if err := rows.Scan(&i.Seq, &i.PayeeKind, &i.EmployeeNo, &i.EmployeeName, &i.Ref, &i.Active, &i.Method, &i.BankName, &i.Branch,
-			&i.AccountName, &i.AccountNumber, &i.SwiftBIC, &i.Provider, &i.Currency, &i.ConfirmedAt); err != nil {
+		f := PayeeAccountFull{}
+		if err := rows.Scan(&f.ID, &f.enc, &f.legacy, &i.Seq, &i.PayeeKind, &i.EmployeeNo, &i.EmployeeName, &i.Ref, &i.Active, &i.Method, &i.BankName, &i.Branch,
+			&i.AccountName, &i.SwiftBIC, &i.Provider, &i.Currency, &i.ConfirmedAt); err != nil {
 			return nil, err
 		}
+		f.Ref = i.Ref
+		if err := s.reveal(&f); err != nil {
+			return nil, err
+		}
+		i.AccountNumber = f.FullAccountNumber
 		out = append(out, i)
 	}
 	return out, rows.Err()
+}
+
+// EncryptPayeeAccounts is the one-off, run at every boot once the key is set
+// and harmless to repeat: it seals any number still held in the clear (rows
+// from before sealing), and re-seals numbers sealed under a previous key, with
+// the fingerprint under the current one. Nothing it handles is logged. It
+// returns how many rows it sealed and how many it re-sealed.
+func (s *Store) EncryptPayeeAccounts(ctx context.Context) (sealed, resealed int, err error) {
+	keys, err := s.payeeKeyring(false)
+	if err != nil {
+		return 0, 0, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id FROM erp_staff_payee_accounts
+		WHERE (account_number IS NOT NULL AND account_number <> '') OR (account_enc IS NOT NULL AND account_enc NOT LIKE $1)
+		ORDER BY id`, keys.CurrentID()+":%")
+	if err != nil {
+		return 0, 0, err
+	}
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	var first error
+	failed := 0
+	for _, id := range ids {
+		err := s.inTx(ctx, func(tx pgx.Tx) error {
+			var enc, legacy string
+			if err := tx.QueryRow(ctx, `SELECT COALESCE(account_enc, ''), COALESCE(account_number, '') FROM erp_staff_payee_accounts WHERE id = $1 FOR UPDATE`, id).Scan(&enc, &legacy); err != nil {
+				return err
+			}
+			plain, wasClear := legacy, legacy != ""
+			if !wasClear {
+				if keys.IsCurrent(enc) {
+					return nil
+				}
+				var err error
+				if plain, err = keys.Decrypt(enc, id.String()); err != nil {
+					return fmt.Errorf("account %s: %w", id, err)
+				}
+			}
+			now, err := keys.Encrypt(plain, id.String())
+			if err != nil {
+				return err
+			}
+			last4 := plain
+			if len(last4) > 4 {
+				last4 = last4[len(last4)-4:]
+			}
+			if _, err := tx.Exec(ctx, `UPDATE erp_staff_payee_accounts SET account_enc = $2, account_last4 = $3, account_hash = $4, account_number = NULL WHERE id = $1`,
+				id, now, last4, keys.Hash(plain)); err != nil {
+				return err
+			}
+			if wasClear {
+				sealed++
+			} else {
+				resealed++
+			}
+			return nil
+		})
+		if err != nil && first == nil {
+			first = err
+		}
+		if err != nil {
+			failed++
+		}
+	}
+	if failed > 0 {
+		// The rest were done; these stay as they were. A key somebody dropped too soon.
+		return sealed, resealed, fmt.Errorf("%d rows could not be sealed (first: %w)", failed, first)
+	}
+	return sealed, resealed, nil
+}
+
+// PayeeClearRows is how many rows still hold a number in the clear: for a boot
+// warning when the key is not set.
+func (s *Store) PayeeClearRows(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM erp_staff_payee_accounts WHERE account_number IS NOT NULL AND account_number <> ''`).Scan(&n)
+	return n, err
 }

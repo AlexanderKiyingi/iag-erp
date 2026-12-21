@@ -47,8 +47,18 @@ CREATE TABLE IF NOT EXISTS erp_staff_payee_accounts (
     bank_name              TEXT NOT NULL DEFAULT '',
     branch                 TEXT NOT NULL DEFAULT '',
     account_name           TEXT NOT NULL CHECK (account_name <> ''),
-    -- The account number, or the wallet's phone number for mobile money.
-    account_number         TEXT NOT NULL CHECK (account_number <> ''),
+    -- The account number, or the wallet's phone number for mobile money, is
+    -- never stored in the clear. The service seals it (AES-256-GCM, key from
+    -- STAFF_PAYEE_ENCRYPTION_KEY; value = '<key id>:<sealed>'). What stays
+    -- readable: the last four, for display, and a keyed fingerprint (HMAC-SHA256
+    -- of the normalised number) so identical details are recognised without
+    -- opening anything.
+    account_enc            TEXT,
+    account_last4          TEXT NOT NULL DEFAULT '',
+    account_hash           TEXT NOT NULL DEFAULT '',
+    -- Plaintext from an earlier form of this migration. Never written by the
+    -- service; the service seals what it finds here at boot and empties it.
+    account_number         TEXT,
     swift_bic              TEXT NOT NULL DEFAULT '',
     provider               TEXT NOT NULL DEFAULT '' CHECK (provider IN ('', 'mtn', 'airtel')),
     currency               TEXT NOT NULL DEFAULT 'UGX',
@@ -64,6 +74,7 @@ CREATE TABLE IF NOT EXISTS erp_staff_payee_accounts (
     -- was not confirmed.
     seq                    BIGINT UNIQUE,
     CONSTRAINT erp_staff_payee_one_payee CHECK ((employee_id IS NULL) <> (casual_id IS NULL)),
+    CONSTRAINT erp_staff_payee_number_held CHECK (account_enc IS NOT NULL OR account_number IS NOT NULL),
     CONSTRAINT erp_staff_payee_method_fields CHECK (
         (method = 'bank' AND bank_name <> '' AND provider = '')
         OR (method = 'mobile_money' AND provider <> ''))
@@ -73,8 +84,16 @@ CREATE TABLE IF NOT EXISTS erp_staff_payee_accounts (
 ALTER TABLE erp_staff_payee_accounts ADD COLUMN IF NOT EXISTS casual_id UUID REFERENCES erp_casual_workers (id);
 ALTER TABLE erp_staff_payee_accounts ADD COLUMN IF NOT EXISTS batch_id UUID REFERENCES erp_staff_payee_batches (id);
 ALTER TABLE erp_staff_payee_accounts ALTER COLUMN employee_id DROP NOT NULL;
+ALTER TABLE erp_staff_payee_accounts ADD COLUMN IF NOT EXISTS account_enc TEXT;
+ALTER TABLE erp_staff_payee_accounts ADD COLUMN IF NOT EXISTS account_last4 TEXT NOT NULL DEFAULT '';
+ALTER TABLE erp_staff_payee_accounts ADD COLUMN IF NOT EXISTS account_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE erp_staff_payee_accounts ALTER COLUMN account_number DROP NOT NULL;
 DO $$ BEGIN
     ALTER TABLE erp_staff_payee_accounts ADD CONSTRAINT erp_staff_payee_one_payee CHECK ((employee_id IS NULL) <> (casual_id IS NULL));
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$ BEGIN
+    ALTER TABLE erp_staff_payee_accounts ADD CONSTRAINT erp_staff_payee_number_held CHECK (account_enc IS NOT NULL OR account_number IS NOT NULL);
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 
