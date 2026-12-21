@@ -78,7 +78,7 @@ func newDesks(t *testing.T) *desks {
 	}
 	st := store.New(pool)
 	d := &desks{t: t, ctx: ctx, pool: pool, st: st, key: key, prefix: "D" + strings.ToUpper(uuid.NewString()[:8])}
-	d.api = &API{Cfg: &config.Config{ServiceName: "erp-test"}, Store: st}
+	d.api = &API{Cfg: &config.Config{ServiceName: "erp-test", FinanceClientID: "iag-finance"}, Store: st}
 	d.router = NewRouter(RouterDeps{API: d.api, StrictRBAC: true,
 		PlatformAuth: appmw.NewPlatformAuth(appmw.PlatformAuthOptions{Mode: "jwt", Verifier: verifier})})
 	for who := range deskRoles {
@@ -99,6 +99,10 @@ func newDesks(t *testing.T) *desks {
 
 func (d *desks) no(who string) string { return d.prefix + strings.ToUpper(who) }
 
+// sub is who's sign-in id: the same on every call, so a test may link it to
+// their staff record.
+func (d *desks) sub(who string) uuid.UUID { return uuid.NewSHA1(uuid.NameSpaceOID, []byte(d.no(who))) }
+
 func (d *desks) sql(q string, args ...any) {
 	d.t.Helper()
 	if _, err := d.pool.Exec(d.ctx, q, args...); err != nil {
@@ -109,7 +113,7 @@ func (d *desks) sql(q string, args ...any) {
 // call makes a request as somebody and expects a status.
 func (d *desks) call(want int, who, method, path string, body any) map[string]any {
 	d.t.Helper()
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": "test", "aud": []string{"iag.erp"}, "sub": uuid.NewString(),
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": "test", "aud": []string{"iag.erp"}, "sub": d.sub(who).String(),
 		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "email": strings.ToLower(d.no(who)) + "@example.test",
 		"principal_type": "user", "permissions": deskRoles[who]})
 	token.Header["kid"] = "k"

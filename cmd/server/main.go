@@ -80,6 +80,7 @@ func main() {
 	st.SetWorkWeek(store.ParseWorkWeek(cfg.HRWorkWeek))
 	st.SetHRDepartment(cfg.HRBirthdayDepartmentCode)
 	st.SetLeaveCheckBasis(cfg.HRLeaveCheckBasis)
+	st.SetStaffPaymentsInFinance(cfg.StaffPaymentsInFinance)
 	auditStore := auditlog.NewStore(pool)
 	outboxStore := outbox.NewStore(pool)
 
@@ -150,6 +151,13 @@ func main() {
 		}
 		// Carried leave arrives on 1 January and lapses on the policy's
 		// expiry date: keep the stored balances (and Finance) in step.
+		// With Finance paying staff money, anything still waiting on HR's Pay
+		// desk (from before the switch) is handed over; later runs find nothing.
+		if n, err := st.HandOverWaiting(ctx); err != nil {
+			log.Printf("handing waiting staff payments to Finance: %v", err)
+		} else if n > 0 {
+			log.Printf("staff payments: %d handed to Finance", n)
+		}
 		if n, err := st.RefreshCarriedBalances(ctx); err != nil {
 			log.Printf("refreshing carried leave: %v", err)
 		} else if n > 0 {

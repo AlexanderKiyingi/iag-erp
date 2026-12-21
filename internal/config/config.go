@@ -73,6 +73,13 @@ type Config struct {
 	// UpstreamWarehouse is the store's base URL (no /api/v1), for issuing
 	// items to staff from inventory. Empty: not connected.
 	UpstreamWarehouse string
+
+	// StaffPaymentsInFinance hands approved staff money to Finance to pay and
+	// stops HR's Pay desk paying it (decision 2026-12-21). Off by default.
+	StaffPaymentsInFinance bool
+	// FinanceClientID is Finance's service sign-in: the only caller of the
+	// routes that hand it staff money and take its payments back.
+	FinanceClientID string
 }
 
 func Load() (*Config, error) {
@@ -109,6 +116,8 @@ func Load() (*Config, error) {
 		AppName:                  getenv("APP_NAME", "IAG Platform"),
 		HRAppURL:                 strings.TrimRight(getenv("HR_APP_URL", ""), "/"),
 		UpstreamWarehouse:        strings.TrimRight(strings.TrimSpace(os.Getenv("UPSTREAM_WAREHOUSE")), "/"),
+		StaffPaymentsInFinance:   getenv("STAFF_PAYMENTS_IN_FINANCE", "false") == "true",
+		FinanceClientID:          strings.TrimSpace(getenv("FINANCE_CLIENT_ID", "iag-finance")),
 		HRScopeEnforced:          getenv("HR_SCOPE_ENFORCED", "false") == "true",
 		HRWorkWeek:               getenv("HR_WORK_WEEK", "1,2,3,4,5"),
 		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),
