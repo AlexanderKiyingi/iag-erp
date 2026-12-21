@@ -266,6 +266,10 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/staff-items/:id/history", appmw.RequirePermission("erp.view_hr_records"), api.ItemHistory)
 		v1.POST("/staff-items/:id/issue", appmw.RequirePermission("erp.change_hr_records"), api.IssueItem)
 		v1.POST("/staff-items/:id/return", appmw.RequirePermission("erp.change_hr_records"), api.ReturnItem)
+		// Issuing from inventory (migration 034): the store's assets and stock.
+		v1.GET("/staff-items/inventory", appmw.RequirePermission("erp.change_hr_records"), api.InventoryForIssue)
+		v1.POST("/staff-items/issue-from-inventory", appmw.RequirePermission("erp.change_hr_records"), api.IssueFromInventory)
+		v1.GET("/staff-gear", appmw.RequirePermission("erp.view_hr_records"), api.ListStockIssues)
 
 		// Interviews and offers.
 		v1.GET("/recruitment/applications/:id/detail", appmw.RequirePermission("erp.view_recruitment"), api.ApplicationDetail)

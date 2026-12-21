@@ -16,6 +16,7 @@ import (
 	"iag-erp/backend/internal/events"
 	"iag-erp/backend/internal/notify"
 	"iag-erp/backend/internal/store"
+	"iag-erp/backend/internal/warehouse"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -27,6 +28,8 @@ type API struct {
 	Bus    *events.Bus
 	Notify *notify.Publisher
 	Pool   *pgxpool.Pool
+	// Warehouse is the store, for issuing items to staff from inventory.
+	Warehouse *warehouse.Client
 }
 
 func (a *API) Health(c *gin.Context) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/alvor-technologies/iag-platform-go/authclient"
 	platformotel "github.com/alvor-technologies/iag-platform-go/otel"
+	platformserviceauth "github.com/alvor-technologies/iag-platform-go/serviceauth"
 
 	"iag-erp/backend/internal/auditlog"
 	"iag-erp/backend/internal/config"
@@ -22,6 +23,7 @@ import (
 	"iag-erp/backend/internal/notify"
 	"iag-erp/backend/internal/outbox"
 	"iag-erp/backend/internal/store"
+	"iag-erp/backend/internal/warehouse"
 )
 
 func main() {
@@ -128,7 +130,7 @@ func main() {
 		Brokers:  cfg.KafkaBrokers,
 		ClientID: cfg.KafkaClientID,
 		Topic:    cfg.KafkaNotificationsTopic,
-	})}
+	}), Warehouse: newWarehouseClient(cfg)}
 	go hourly(ctx, func(ctx context.Context) {
 		if err := st.ApplyExits(ctx); err != nil {
 			log.Printf("closing the records of people who left: %v", err)
@@ -239,4 +241,19 @@ func jwksRefreshLoop(v *authclient.Verifier) {
 		}
 		cancel()
 	}
+}
+
+// newWarehouseClient is HR's line to the store for issuing items to staff.
+// With no UPSTREAM_WAREHOUSE or no service secret it is not connected, and
+// the HR app says so instead of offering inventory.
+func newWarehouseClient(cfg *config.Config) *warehouse.Client {
+	if cfg.UpstreamWarehouse == "" || cfg.ServiceClientSecret == "" {
+		return warehouse.New("", nil)
+	}
+	return warehouse.New(cfg.UpstreamWarehouse, platformserviceauth.NewClient(platformserviceauth.Options{
+		TokenURL:     cfg.AuthTokenURL,
+		ClientID:     cfg.ServiceClientID,
+		ClientSecret: cfg.ServiceClientSecret,
+		Audience:     "iag.warehouse",
+	}))
 }

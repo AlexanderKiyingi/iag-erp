@@ -122,7 +122,7 @@ func (s *Store) ListMedicals(ctx context.Context) (json.RawMessage, error) {
 // Items issued to staff
 // ---------------------------------------------------------------------------
 
-const itemSelect = `SELECT i.id, i.tag, i.name, i.kind, i.condition, i.active, COALESCE(e.employee_no, '') AS employee_no,
+const itemSelect = `SELECT i.id, i.tag, i.name, i.kind, i.condition, i.active, i.source, i.sku, COALESCE(e.employee_no, '') AS employee_no,
 	COALESCE(TRIM(e.first_name || ' ' || e.last_name), '') AS held_by, COALESCE(e.status = 'terminated', false) AS holder_left, x.issued_on
 	FROM erp_staff_items i LEFT JOIN erp_staff_item_issues x ON x.item_id = i.id AND x.returned_on IS NULL
 	LEFT JOIN erp_employees e ON e.id = x.employee_id`
@@ -148,16 +148,27 @@ func (s *Store) SaveItem(ctx context.Context, id *uuid.UUID, in ItemInput) (json
 	active := in.Active == nil || *in.Active
 	var saved uuid.UUID
 	var err error
+	// Items come from inventory (migration 034): a new one is registered in
+	// Inventory, then issued here. Items typed in before that can still be
+	// corrected or retired; inventory's own are changed in Inventory.
 	if id == nil {
-		err = s.pool.QueryRow(ctx, `INSERT INTO erp_staff_items (tag, name, kind, condition) VALUES ($1, $2, $3, $4) RETURNING id`,
-			in.Tag, in.Name, in.Kind, in.Condition).Scan(&saved)
-	} else {
-		err = s.pool.QueryRow(ctx, `UPDATE erp_staff_items i SET tag = $2, name = $3, kind = $4, condition = $5, active = $6, updated_at = NOW()
-			WHERE id = $1 AND ($6 OR NOT EXISTS (SELECT 1 FROM erp_staff_item_issues x WHERE x.item_id = i.id AND x.returned_on IS NULL))
-			RETURNING id`, id, in.Tag, in.Name, in.Kind, in.Condition, active).Scan(&saved)
+		return nil, refuse("items come from inventory: register it in Inventory, then issue it with Issue items")
+	}
+	var source string
+	if err := s.pool.QueryRow(ctx, `SELECT source FROM erp_staff_items WHERE id = $1`, *id).Scan(&source); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, refuse("somebody still holds this item; record its return first")
+			return nil, ErrNotFound
 		}
+		return nil, err
+	}
+	if source == "inventory" {
+		return nil, refuse("this item is kept in Inventory; change it there")
+	}
+	err = s.pool.QueryRow(ctx, `UPDATE erp_staff_items i SET tag = $2, name = $3, kind = $4, condition = $5, active = $6, updated_at = NOW()
+		WHERE id = $1 AND ($6 OR NOT EXISTS (SELECT 1 FROM erp_staff_item_issues x WHERE x.item_id = i.id AND x.returned_on IS NULL))
+		RETURNING id`, id, in.Tag, in.Name, in.Kind, in.Condition, active).Scan(&saved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, refuse("somebody still holds this item; record its return first")
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "erp_staff_items_tag_idx") {
@@ -178,12 +189,16 @@ func (s *Store) IssueItem(ctx context.Context, id uuid.UUID, employeeNo, actor s
 			return refuse("%s no longer works here", p.name)
 		}
 		var tag, name string
-		err = tx.QueryRow(ctx, `SELECT tag, name FROM erp_staff_items WHERE id = $1 AND active AND condition <> 'lost' FOR UPDATE`, id).Scan(&tag, &name)
+		var source string
+		err = tx.QueryRow(ctx, `SELECT tag, name, source FROM erp_staff_items WHERE id = $1 AND active AND condition <> 'lost' FOR UPDATE`, id).Scan(&tag, &name, &source)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return refuse("this item is lost or no longer in use")
 		}
 		if err != nil {
 			return err
+		}
+		if source == "inventory" {
+			return refuse("%s is kept in Inventory; issue it with Issue items", tag)
 		}
 		done, err := tx.Exec(ctx, `INSERT INTO erp_staff_item_issues (item_id, employee_id, issued_on, issued_by_employee_no) VALUES ($1, $2, $3, $4)
 			ON CONFLICT DO NOTHING`, id, p.id, todayHR(), actor)
