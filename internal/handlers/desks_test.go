@@ -35,6 +35,7 @@ type desks struct {
 	pool   *pgxpool.Pool
 	st     *store.Store
 	router http.Handler
+	api    *API
 	key    *rsa.PrivateKey
 	prefix string
 }
@@ -77,7 +78,8 @@ func newDesks(t *testing.T) *desks {
 	}
 	st := store.New(pool)
 	d := &desks{t: t, ctx: ctx, pool: pool, st: st, key: key, prefix: "D" + strings.ToUpper(uuid.NewString()[:8])}
-	d.router = NewRouter(RouterDeps{API: &API{Cfg: &config.Config{ServiceName: "erp-test"}, Store: st}, StrictRBAC: true,
+	d.api = &API{Cfg: &config.Config{ServiceName: "erp-test"}, Store: st}
+	d.router = NewRouter(RouterDeps{API: d.api, StrictRBAC: true,
 		PlatformAuth: appmw.NewPlatformAuth(appmw.PlatformAuthOptions{Mode: "jwt", Verifier: verifier})})
 	for who := range deskRoles {
 		hired := "2020-01-06"
@@ -454,9 +456,15 @@ func TestWorkplaceHiringAndMyPage(t *testing.T) {
 	d.call(200, "hr", "POST", "/safety/medicals", m{"employee_no": d.no("staff"), "checked_on": day(-1), "outcome": "fit", "next_due_on": day(364)})
 	find(d, d.call(200, "hr", "GET", "/safety/medicals", nil), "employee_no", d.no("staff"))
 
-	item := d.call(200, "hr", "POST", "/staff-items", m{"tag": d.prefix, "name": "Laptop", "kind": "device", "condition": "good"})
-	d.call(409, "hr", "POST", "/staff-items", m{"tag": strings.ToLower(d.prefix), "name": "Laptop", "kind": "device", "condition": "good"})
-	p := "/staff-items/" + item["id"].(string)
+	// Items come from inventory now: a new one cannot be typed in. One typed in
+	// before that still works as it did.
+	d.call(409, "hr", "POST", "/staff-items", m{"tag": d.prefix, "name": "Laptop", "kind": "device", "condition": "good"})
+	var itemID string
+	if err := d.pool.QueryRow(d.ctx, `INSERT INTO erp_staff_items (tag, name, kind, condition) VALUES ($1, 'Laptop', 'device', 'good') RETURNING id::text`,
+		d.prefix).Scan(&itemID); err != nil {
+		t.Fatal(err)
+	}
+	p := "/staff-items/" + itemID
 	d.call(200, "hr", "POST", p+"/issue", m{"employee_no": d.no("staff")})
 	d.call(409, "hr", "POST", p+"/issue", m{"employee_no": d.no("other")})
 	d.call(409, "hr", "PATCH", p, m{"tag": d.prefix, "name": "Laptop", "kind": "device", "condition": "good", "active": false})

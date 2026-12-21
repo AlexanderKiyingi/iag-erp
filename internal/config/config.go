@@ -69,6 +69,10 @@ type Config struct {
 	// EmployeeGroupSyncInterval is the safety-net full push between the pushes
 	// that follow each employee change.
 	EmployeeGroupSyncInterval time.Duration
+
+	// UpstreamWarehouse is the store's base URL (no /api/v1), for issuing
+	// items to staff from inventory. Empty: not connected.
+	UpstreamWarehouse string
 }
 
 func Load() (*Config, error) {
@@ -104,6 +108,7 @@ func Load() (*Config, error) {
 		HRBirthdayDepartmentCode: getenv("HR_BIRTHDAY_DEPARTMENT_CODE", "HR"),
 		AppName:                  getenv("APP_NAME", "IAG Platform"),
 		HRAppURL:                 strings.TrimRight(getenv("HR_APP_URL", ""), "/"),
+		UpstreamWarehouse:        strings.TrimRight(strings.TrimSpace(os.Getenv("UPSTREAM_WAREHOUSE")), "/"),
 		HRScopeEnforced:          getenv("HR_SCOPE_ENFORCED", "false") == "true",
 		HRWorkWeek:               getenv("HR_WORK_WEEK", "1,2,3,4,5"),
 		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),

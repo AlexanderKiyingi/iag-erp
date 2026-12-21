@@ -749,14 +749,30 @@ func (a *API) IssueItem(c *gin.Context) {
 	}
 }
 
+// ReturnItem records an item handed back. One issued from inventory goes back
+// to the store's bin it came from first; one reported lost stays out with the
+// store, which writes it off.
 func (a *API) ReturnItem(c *gin.Context) {
 	id, ok := parseID(c, "id")
 	var body struct {
 		Condition string `json:"condition"`
 	}
-	if ok && bind(c, &body) {
-		answer(c, nil, a.Store.ReturnItem(c.Request.Context(), id, body.Condition))
+	if !ok || !bind(c, &body) {
+		return
 	}
+	ctx := c.Request.Context()
+	facts, err := a.Store.StaffItemFacts(ctx, id)
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	if facts.Source == "inventory" && facts.Held && body.Condition != "lost" {
+		if err := a.Warehouse.Return(ctx, facts.Tag, "hr-return-"+id.String()+"-"+c.GetHeader("Idempotency-Key")); err != nil {
+			a.warehouseError(c, "return "+facts.Tag, err)
+			return
+		}
+	}
+	answer(c, nil, a.Store.ReturnItem(ctx, id, body.Condition))
 }
 
 func (a *API) ItemHistory(c *gin.Context) {
@@ -919,6 +935,7 @@ func (a *API) MyDesk(c *gin.Context) {
 			"shifts":            func() (any, error) { return a.Store.MyShifts(ctx, no) },
 			"training":          func() (any, error) { return a.Store.MyTraining(ctx, no) },
 			"items":             func() (any, error) { return a.Store.ListItems(ctx, no) },
+			"gear":              func() (any, error) { return a.Store.ListStockIssues(ctx, no) },
 			"cases":             func() (any, error) { return a.Store.MyCases(ctx, no) },
 			"grievances":        func() (any, error) { return a.Store.MyGrievances(ctx, no) },
 			"incidents":         func() (any, error) { return a.Store.ListIncidents(ctx, no) },
