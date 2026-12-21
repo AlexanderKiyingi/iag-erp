@@ -146,6 +146,13 @@ func main() {
 		if _, err := st.SendCelebrations(ctx, api.Notify, time.Now(), false); err != nil {
 			log.Printf("sending celebration messages: %v", err)
 		}
+		// Carried leave arrives on 1 January and lapses on the policy's
+		// expiry date: keep the stored balances (and Finance) in step.
+		if n, err := st.RefreshCarriedBalances(ctx); err != nil {
+			log.Printf("refreshing carried leave: %v", err)
+		} else if n > 0 {
+			log.Printf("carried leave: %d balances refreshed", n)
+		}
 	})
 	router := handlers.NewRouter(handlers.RouterDeps{
 		API:            api,

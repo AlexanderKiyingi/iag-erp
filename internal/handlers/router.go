@@ -194,6 +194,14 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/holidays/copy-year", appmw.RequirePermission("erp.change_hr_records"), api.CopyHolidays)
 		v1.PATCH("/holidays/:id", appmw.RequirePermission("erp.change_hr_records"), api.UpdateHoliday)
 		v1.DELETE("/holidays/:id", appmw.RequirePermission("erp.change_hr_records"), api.DeactivateHoliday)
+		// Leave policies and carry-over (migration 033). Everyone reads the
+		// policies (the leave form shows the rule); HR changes them.
+		v1.GET("/leave-policies", api.ListLeavePolicies)
+		v1.POST("/leave-policies", appmw.RequirePermission("erp.change_hr_records"), api.CreateLeavePolicy)
+		v1.PATCH("/leave-policies/:id", appmw.RequirePermission("erp.change_hr_records"), api.UpdateLeavePolicy)
+		v1.DELETE("/leave-policies/:id", appmw.RequirePermission("erp.change_hr_records"), api.DeactivateLeavePolicy)
+		v1.GET("/leave-carry", appmw.RequirePermission("erp.view_employee"), api.ListLeaveCarry)
+		v1.POST("/leave-carry/:employee_no", appmw.RequirePermission("erp.change_hr_records"), api.SetLeaveCarry)
 		v1.GET("/celebrations/settings", appmw.RequirePermission("erp.change_hr_records"), api.GetCelebrationSettings)
 		v1.PATCH("/celebrations/settings", appmw.RequirePermission("erp.change_hr_records"), api.SaveCelebrationSettings)
 		v1.POST("/celebrations/send-now", appmw.RequirePermission("erp.change_hr_records"), api.SendCelebrationsNow)
