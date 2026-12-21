@@ -88,6 +88,12 @@ func (a *API) ImportAttendance(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	// An import is HR's register (often from paper), so it settles the days
+	// it covers, as a manual edit does.
+	for i := range body.Items {
+		body.Items[i].Source = "import"
+		body.Items[i].LockedByHR = true
+	}
 	result, err := a.Store.ImportAttendance(c.Request.Context(), body.Items)
 	if err != nil && result.Imported == 0 {
 		writeStoreError(c, err)

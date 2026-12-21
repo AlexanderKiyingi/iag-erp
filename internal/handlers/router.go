@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/alvor-technologies/iag-platform-go/middleware"
@@ -103,6 +104,13 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/attendance/import", appmw.RequirePermission("erp.change_attendance"), api.ImportAttendance)
 		v1.POST("/attendance/clock-in", appmw.RequirePermission("erp.change_attendance"), api.ClockIn)
 		v1.POST("/attendance/clock-out", appmw.RequirePermission("erp.change_attendance"), api.ClockOut)
+		// Punches from attendance devices, sent by iag-access-devices with its
+		// service token (ACCESS_DEVICES_CLIENT_ID). erp.record_device_punch is
+		// the fallback for a person replaying punches by hand; no role has it.
+		v1.POST("/attendance/device-punches",
+			appmw.RequireNamedServiceOrPermission(accessDevicesClientID(), "erp.record_device_punch"),
+			api.RecordDevicePunches)
+		v1.GET("/attendance/punches", appmw.RequirePermission("erp.view_attendance"), api.ListAttendancePunches)
 		v1.DELETE("/attendance/:id", appmw.RequirePermission("erp.change_attendance"), api.DeleteAttendance)
 
 		// Recruitment. Not employee-scoped: a candidate is not on the roster,
@@ -376,4 +384,13 @@ func corsMiddleware(origins []string) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// accessDevicesClientID is the only service client allowed to send device
+// punches. Default iag-access-devices; blank in the env keeps the default.
+func accessDevicesClientID() string {
+	if v := strings.TrimSpace(os.Getenv("ACCESS_DEVICES_CLIENT_ID")); v != "" {
+		return v
+	}
+	return "iag-access-devices"
 }

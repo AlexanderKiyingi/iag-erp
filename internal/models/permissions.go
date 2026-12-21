@@ -15,6 +15,7 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{"erp.approve_leave", "Approve or reject leave requests"},
 		{"erp.view_attendance", "View attendance records"},
 		{"erp.change_attendance", "Record or update attendance"},
+		{"erp.record_device_punch", "Send attendance device punches (iag-access-devices service only)"},
 		{"erp.view_all_hr", "See every employee, not only your own reporting tree"},
 		{"erp.view_compensation", "View pay rates and pay components"},
 		{"erp.change_compensation", "Set pay rates and assign pay components"},

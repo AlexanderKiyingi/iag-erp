@@ -373,6 +373,10 @@ func (a *API) UpsertAttendance(c *gin.Context) {
 	if !a.requireEmployeeInScope(c, body.EmployeeNo) {
 		return
 	}
+	// An edit through this endpoint is HR settling the day: later device
+	// punches are kept as evidence but no longer change it.
+	body.Source = "manual"
+	body.LockedByHR = true
 	item, err := a.Store.UpsertAttendance(c.Request.Context(), body)
 	if err != nil {
 		writeStoreError(c, err)

@@ -227,6 +227,26 @@ func RequireServiceOrPermission(code string) gin.HandlerFunc {
 	}
 }
 
+// RequireNamedServiceOrPermission admits only the named service client (by
+// client id, never "any service"), else falls back to the permission check.
+// It is for writes another service makes on HR's behalf, such as device
+// punches from iag-access-devices. Service tokens carry no domain permissions
+// (only service.invoke), so a plain permission check would refuse them; an
+// open allow-list would let every service write.
+func RequireNamedServiceOrPermission(clientID, code string) gin.HandlerFunc {
+	permGuard := RequirePermission(code)
+	clientID = strings.TrimSpace(clientID)
+	return func(c *gin.Context) {
+		if claims, ok := PlatformClaims(c); ok && claims != nil && claims.IsService() {
+			if clientID != "" && claims.ClientID == clientID {
+				c.Next()
+				return
+			}
+		}
+		permGuard(c)
+	}
+}
+
 func serviceCallerAllowed(clientID string) bool {
 	allow := serviceCallerAllowList()
 	if len(allow) == 0 {
