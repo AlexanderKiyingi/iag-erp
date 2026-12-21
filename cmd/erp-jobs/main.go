@@ -18,9 +18,9 @@ import (
 
 func main() {
 	leaveReconcile := flag.Bool("leave-reconcile", false, "Reconcile employee on_leave status from approved leave dates")
-	birthdayReminders := flag.Bool("birthday-reminders", false, "Send birthday reminder emails (employee, manager, HR)")
+	birthdayReminders := flag.Bool("birthday-reminders", false, "Send today's celebration messages now (birthdays, anniversaries, holidays), if HR has switched them on. The server already does this hourly.")
 	leaveDaemon := flag.Bool("daemon", false, "Run leave reconcile hourly")
-	birthdayDaemon := flag.Bool("birthday-daemon", false, "Run birthday reminders daily at 08:00 UTC")
+	birthdayDaemon := flag.Bool("birthday-daemon", false, "Run celebration messages hourly. Not needed: the server already does this.")
 	employeeGroupSync := flag.Bool("employee-group-sync", false, "Push HR's whole working roster to auth's employee group once (backfill), then exit")
 	listSkipped := flag.Bool("list-skipped", false, "With -employee-group-sync: print the roster entries auth has no account for")
 	flag.Parse()
@@ -54,7 +54,7 @@ func main() {
 	}
 
 	if *birthdayReminders {
-		runBirthdayReminders(ctx, st, cfg)
+		runCelebrations(ctx, st, cfg, true)
 		if !*birthdayDaemon && !*leaveDaemon {
 			return
 		}
@@ -72,8 +72,8 @@ func main() {
 
 	if *birthdayDaemon {
 		for {
-			sleepUntilNextUTC(8, 0)
-			runBirthdayReminders(ctx, st, cfg)
+			time.Sleep(time.Hour)
+			runCelebrations(ctx, st, cfg, false)
 		}
 	}
 
@@ -91,31 +91,23 @@ func runLeaveReconcile(ctx context.Context, st *store.Store) {
 	log.Printf("leave reconcile: updated %d employees", n)
 }
 
-func runBirthdayReminders(ctx context.Context, st *store.Store, cfg *config.Config) {
+// runCelebrations sends today's celebration messages. The log in the
+// database keeps it from sending anything the server already sent.
+func runCelebrations(ctx context.Context, st *store.Store, cfg *config.Config, force bool) {
+	st.SetHRDepartment(cfg.HRBirthdayDepartmentCode)
 	pub := notify.New(notify.Config{
 		Brokers:  cfg.KafkaBrokers,
 		ClientID: cfg.KafkaClientID,
 		Topic:    cfg.KafkaNotificationsTopic,
 	})
 	defer pub.Close()
-	if !pub.Enabled() {
-		log.Fatal("birthday reminders require KAFKA_BROKERS")
-	}
-	result, err := st.SendBirthdayReminders(ctx, pub, cfg)
+	result, err := st.SendCelebrations(ctx, pub, time.Now(), force)
 	if err != nil {
-		log.Printf("birthday reminders failed: %v", err)
+		log.Printf("celebrations failed: %v", err)
 		os.Exit(1)
 	}
-	log.Printf("birthday reminders: matched=%d sent=%d", result.EmployeesMatched, result.Sent)
-}
-
-func sleepUntilNextUTC(hour, minute int) {
-	now := time.Now().UTC()
-	next := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, time.UTC)
-	if !next.After(now) {
-		next = next.Add(24 * time.Hour)
-	}
-	time.Sleep(time.Until(next))
+	log.Printf("celebrations %s: skipped=%q birthdays=%d anniversaries=%d holidays=%d notices=%d emails=%d failed=%d",
+		result.Day, result.Skipped, result.Birthdays, result.Anniversaries, result.Holidays, result.Notices, result.Emails, result.Failed)
 }
 
 // runEmployeeGroupSync is the one-off backfill: it pushes the whole working
