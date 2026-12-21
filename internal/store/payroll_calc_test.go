@@ -287,3 +287,48 @@ func TestPeriodBounds(t *testing.T) {
 		t.Fatal("expected an error for a non-YYYY-MM period")
 	}
 }
+
+// Payroll is in whole shillings, half up (the same as Finance and the HR app).
+func TestRoundShillingsHalfUp(t *testing.T) {
+	for _, c := range []struct{ in, want float64 }{
+		{0.49, 0}, {0.5, 1}, {1.5, 2}, {2.5, 3}, {50000.4, 50000}, {50000.5, 50001}, {0, 0},
+	} {
+		if got := roundShillings(c.in); got != c.want {
+			t.Errorf("roundShillings(%v) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
+// Fractions in the inputs come out as whole shillings, and the slip still foots:
+// net = gross − whole-shilling deductions, every line whole.
+func TestComputePayslipWholeShillings(t *testing.T) {
+	slip := ComputePayslip(PayslipInput{
+		MonthlyBasic: 1234567.4, WorkingDays: 22, UnpaidLeaveDays: 3,
+		Components: []PayComponent{
+			{Code: "T", Name: "Transport", Kind: "earning", Amount: 150000.6, Taxable: true, Pensionable: true},
+			{Code: "LOAN", Name: "Loan", Kind: "deduction", Amount: 99999.5},
+		},
+		Bands: ugBands(), Statutory: nssf(),
+	})
+	whole := func(name string, v float64) {
+		if v != math.Round(v) {
+			t.Errorf("%s = %v, want whole shillings", name, v)
+		}
+	}
+	for name, v := range map[string]float64{
+		"basic": slip.Basic, "earned": slip.EarnedBasic, "allowances": slip.Allowances, "gross": slip.Gross,
+		"taxable": slip.TaxableGross, "paye": slip.PAYE, "nssf ee": slip.NSSFEmployee, "nssf er": slip.NSSFEmployer,
+		"other": slip.OtherDeductions, "deductions": slip.TotalDeductions, "net": slip.Net,
+	} {
+		whole(name, v)
+	}
+	for _, l := range slip.Lines {
+		whole(l.ComponentCode, l.Amount)
+	}
+	if slip.Net != slip.Gross-slip.PAYE-slip.NSSFEmployee-slip.OtherDeductions {
+		t.Errorf("net %v != gross − deductions", slip.Net)
+	}
+	if slip.OtherDeductions != 100000 || slip.Allowances != 150001 {
+		t.Errorf("components not rounded per line: other %v allowances %v", slip.OtherDeductions, slip.Allowances)
+	}
+}

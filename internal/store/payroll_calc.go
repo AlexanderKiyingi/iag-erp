@@ -31,12 +31,24 @@ type StatutoryRate struct {
 	MonthlyCap   *float64 `json:"monthly_cap,omitempty"`
 }
 
-// round2 is applied at every boundary where a figure becomes money. Payroll is
-// summed across hundreds of payslips and reconciled against a bank file, so a
-// half-cent carried through the arithmetic becomes a variance somebody has to
-// explain.
+// round2 rounds to the cent. Payroll no longer uses it (see roundShillings);
+// it stays for the day counts in leave, which are not money.
 func round2(v float64) float64 {
 	return math.Round(v*100) / 100
+}
+
+// roundShillings rounds a payroll figure to whole Uganda shillings, half away
+// from zero (half up for the non-negative amounts payroll works in). This is the
+// mode Finance (decimal Round(0)) and the HR app (Math.round) use, so the three
+// engines agree to the shilling. UGX has no minor unit in ISO 4217, and URA
+// PAYE returns and NSSF schedules are in whole shillings.
+//
+// Figures are computed exactly and rounded once, at the point they become a
+// payslip figure: PAYE, each contribution, earned basic, and so on. Net is
+// gross less the already-whole deductions, so it is whole without a rounding of
+// its own and the payslip foots.
+func roundShillings(v float64) float64 {
+	return math.Round(v)
 }
 
 // ComputePAYE applies a progressive scale to chargeable income.
@@ -65,7 +77,7 @@ func ComputePAYE(chargeable float64, bands []TaxBand) float64 {
 	if tax < 0 {
 		return 0
 	}
-	return round2(tax)
+	return roundShillings(tax)
 }
 
 // ContributionOn returns the employee and employer shares of a statutory
@@ -78,7 +90,7 @@ func (r StatutoryRate) ContributionOn(pensionable float64) (employee, employer f
 	if r.MonthlyCap != nil && base > *r.MonthlyCap {
 		base = *r.MonthlyCap
 	}
-	return round2(base * r.EmployeeRate), round2(base * r.EmployerRate)
+	return roundShillings(base * r.EmployeeRate), roundShillings(base * r.EmployerRate)
 }
 
 // PayComponent is one earning or deduction applied to an employee.
@@ -148,7 +160,7 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 		EmployeeName:    in.EmployeeName,
 		DepartmentCode:  in.DepartmentCode,
 		Currency:        in.Currency,
-		Basic:           round2(in.MonthlyBasic),
+		Basic:           roundShillings(in.MonthlyBasic),
 		WorkingDays:     in.WorkingDays,
 		UnpaidLeaveDays: in.UnpaidLeaveDays,
 	}
@@ -158,17 +170,17 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 
 	// Unpaid absence reduces the basic pro rata. Unpaid leave that did not
 	// reduce pay would make the leave type's `paid = false` mean nothing.
-	out.EarnedBasic = round2(in.MonthlyBasic)
+	out.EarnedBasic = roundShillings(in.MonthlyBasic)
 	if in.WorkingDays > 0 && in.UnpaidLeaveDays > 0 {
 		unpaid := math.Min(in.UnpaidLeaveDays, in.WorkingDays)
-		out.EarnedBasic = round2(in.MonthlyBasic * (in.WorkingDays - unpaid) / in.WorkingDays)
+		out.EarnedBasic = roundShillings(in.MonthlyBasic * (in.WorkingDays - unpaid) / in.WorkingDays)
 	}
 
 	seq := 0
 	addLine := func(code, name, kind string, amount float64) {
 		seq++
 		out.Lines = append(out.Lines, PayslipLine{
-			ComponentCode: code, Name: name, Kind: kind, Amount: round2(amount), Seq: seq,
+			ComponentCode: code, Name: name, Kind: kind, Amount: roundShillings(amount), Seq: seq,
 		})
 	}
 	addLine("BASIC", "Basic pay", "earning", out.EarnedBasic)
@@ -179,28 +191,31 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 	pensionable := out.EarnedBasic
 
 	for _, comp := range in.Components {
-		if comp.Amount <= 0 {
+		// Each component is a payslip line in whole shillings, so the lines
+		// add up to the totals printed under them.
+		amount := roundShillings(comp.Amount)
+		if amount <= 0 {
 			continue
 		}
 		switch comp.Kind {
 		case "earning":
-			out.Allowances += comp.Amount
+			out.Allowances += amount
 			if comp.Taxable {
-				taxable += comp.Amount
+				taxable += amount
 			}
 			if comp.Pensionable {
-				pensionable += comp.Amount
+				pensionable += amount
 			}
-			addLine(comp.Code, comp.Name, "earning", comp.Amount)
+			addLine(comp.Code, comp.Name, "earning", amount)
 		case "deduction":
-			out.OtherDeductions += comp.Amount
-			addLine(comp.Code, comp.Name, "deduction", comp.Amount)
+			out.OtherDeductions += amount
+			addLine(comp.Code, comp.Name, "deduction", amount)
 		}
 	}
 
-	out.Allowances = round2(out.Allowances)
-	out.Gross = round2(out.EarnedBasic + out.Allowances)
-	out.TaxableGross = round2(taxable)
+	out.Allowances = roundShillings(out.Allowances)
+	out.Gross = roundShillings(out.EarnedBasic + out.Allowances)
+	out.TaxableGross = roundShillings(taxable)
 
 	for _, rate := range in.Statutory {
 		employee, employer := rate.ContributionOn(pensionable)
@@ -220,8 +235,8 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 			addLine(rate.Code, rate.Name+" (employee)", "statutory", employee)
 		}
 	}
-	out.NSSFEmployee = round2(out.NSSFEmployee)
-	out.NSSFEmployer = round2(out.NSSFEmployer)
+	out.NSSFEmployee = roundShillings(out.NSSFEmployee)
+	out.NSSFEmployer = roundShillings(out.NSSFEmployer)
 
 	// PAYE is charged on employment income. The employee's NSSF contribution is
 	// not an allowable deduction against it in Uganda, so it is not netted off
@@ -231,9 +246,9 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 		addLine("PAYE", "PAYE", "statutory", out.PAYE)
 	}
 
-	out.OtherDeductions = round2(out.OtherDeductions)
-	out.TotalDeductions = round2(out.PAYE + out.NSSFEmployee + out.OtherDeductions)
-	out.Net = round2(out.Gross - out.TotalDeductions)
+	out.OtherDeductions = roundShillings(out.OtherDeductions)
+	out.TotalDeductions = roundShillings(out.PAYE + out.NSSFEmployee + out.OtherDeductions)
+	out.Net = roundShillings(out.Gross - out.TotalDeductions)
 
 	return out
 }

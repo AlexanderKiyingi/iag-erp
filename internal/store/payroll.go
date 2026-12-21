@@ -267,9 +267,9 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 		  paye = $5, nssf_employee = $6, nssf_employer = $7, other_deductions = $8,
 		  net = $9, updated_at = NOW()
 		WHERE id = $1`,
-		run.ID, run.EmployeeCount, round2(run.Gross), round2(run.TaxableGross), round2(run.PAYE),
-		round2(run.NSSFEmployee), round2(run.NSSFEmployer), round2(run.OtherDeductions),
-		round2(run.Net)); err != nil {
+		run.ID, run.EmployeeCount, roundShillings(run.Gross), roundShillings(run.TaxableGross), roundShillings(run.PAYE),
+		roundShillings(run.NSSFEmployee), roundShillings(run.NSSFEmployer), roundShillings(run.OtherDeductions),
+		roundShillings(run.Net)); err != nil {
 		return nil, err
 	}
 
