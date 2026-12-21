@@ -181,6 +181,12 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 	if err != nil {
 		return nil, err
 	}
+	hrSet, err := s.HRSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	proRata := hrSet.PayrollProRata
+	calendarDays := float64(periodEnd.Day())
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -230,7 +236,7 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 		if err != nil {
 			return nil, err
 		}
-		unpaidDays, err := s.unpaidLeaveDaysInPeriod(ctx, emp.id, periodStart, periodEnd)
+		unpaidDays, unpaidCalendar, err := s.unpaidLeaveDaysInPeriod(ctx, emp.id, periodStart, periodEnd)
 		if err != nil {
 			return nil, err
 		}
@@ -243,6 +249,9 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 			MonthlyBasic:    comp.MonthlyGross,
 			WorkingDays:     workingDays,
 			UnpaidLeaveDays: unpaidDays,
+			ProRata:         proRata,
+			CalendarDays:    calendarDays,
+			UnpaidCalendar:  unpaidCalendar,
 			Components:      components,
 			Bands:           bands,
 			Statutory:       rates,
@@ -360,13 +369,16 @@ func (s *Store) employeePayComponentsTx(ctx context.Context, tx pgx.Tx, employee
 }
 
 // unpaidLeaveDaysInPeriod counts approved unpaid leave falling inside the
-// period, in working days.
+// period, in working days and in calendar days. The working-day count is what
+// the payslip shows and what the working_days method divides by; the
+// fixed_30 and calendar_days methods pro-rate by calendar days, so a week off
+// takes seven days of pay, not five.
 //
 // A request is clipped to the period rather than counted whole: leave running
 // from the 28th to the 3rd belongs to two payrolls, and charging all of it to
 // either one underpays somebody by the difference.
 func (s *Store) unpaidLeaveDaysInPeriod(ctx context.Context, employeeID uuid.UUID,
-	periodStart, periodEnd time.Time) (float64, error) {
+	periodStart, periodEnd time.Time) (working, calendar float64, err error) {
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT lr.starts_on, lr.ends_on
@@ -376,7 +388,7 @@ func (s *Store) unpaidLeaveDaysInPeriod(ctx context.Context, employeeID uuid.UUI
 		  AND lr.starts_on <= $3::date AND lr.ends_on >= $2::date`,
 		employeeID, periodStart, periodEnd)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer rows.Close()
 
@@ -385,15 +397,15 @@ func (s *Store) unpaidLeaveDaysInPeriod(ctx context.Context, employeeID uuid.UUI
 	for rows.Next() {
 		var sp span
 		if err := rows.Scan(&sp.start, &sp.end); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		spans = append(spans, sp)
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
-	var total float64
+	var total, totalCalendar float64
 	for _, sp := range spans {
 		start, end := sp.start.UTC(), sp.end.UTC()
 		if start.Before(periodStart) {
@@ -402,18 +414,19 @@ func (s *Store) unpaidLeaveDaysInPeriod(ctx context.Context, employeeID uuid.UUI
 		if end.After(periodEnd) {
 			end = periodEnd
 		}
-		days, _, err := s.WorkingDaysBetween(ctx, start, end)
+		days, cal, err := s.WorkingDaysBetween(ctx, start, end)
 		if err != nil {
 			// A span that clips to nothing is not an error worth failing a
 			// whole payroll run over.
 			if errors.Is(err, ErrBadInput) {
 				continue
 			}
-			return 0, err
+			return 0, 0, err
 		}
 		total += days
+		totalCalendar += cal
 	}
-	return total, nil
+	return total, totalCalendar, nil
 }
 
 func (s *Store) insertPayslipTx(ctx context.Context, tx pgx.Tx, runID, employeeID uuid.UUID, slip ComputedPayslip) error {

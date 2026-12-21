@@ -31,6 +31,56 @@ type StatutoryRate struct {
 	MonthlyCap   *float64 `json:"monthly_cap,omitempty"`
 }
 
+// The ways to pro-rate basic pay for unpaid leave, a company setting
+// (hr-settings payroll_pro_rata) as in SAP, Oracle, Workday and Dynamics.
+const (
+	// ProRataFixed30: daily rate = basic ÷ 30 in every month, whole shillings;
+	// earned = daily rate × (30 − unpaid days), whole shillings. The default:
+	// it is Finance's payroll sheet and the HR app, figure for figure.
+	ProRataFixed30 = "fixed_30"
+	// ProRataWorkingDays: basic × (working days − unpaid working days) ÷ working
+	// days, rounded once. What this service did before the setting existed.
+	ProRataWorkingDays = "working_days"
+	// ProRataCalendarDays: as fixed_30 but the divisor is the days in the month.
+	ProRataCalendarDays = "calendar_days"
+)
+
+// ValidProRata reports whether m is a method; empty means the default.
+func ValidProRata(m string) bool {
+	switch m {
+	case "", ProRataFixed30, ProRataWorkingDays, ProRataCalendarDays:
+		return true
+	}
+	return false
+}
+
+// earnedBasic is basic pay after unpaid leave under a pro-rata method.
+//
+// fixed_30 and calendar_days follow Finance and the HR app exactly, including
+// their rounding order: the daily rate is rounded to a whole shilling first,
+// then multiplied by the days worked and rounded again. So even a month with no
+// unpaid leave pays round(basic ÷ 30) × 30, which can be a few shillings under a
+// basic that 30 does not divide. Days worked never exceed the days in the
+// period and never go below zero.
+func earnedBasic(in PayslipInput) float64 {
+	switch in.ProRata {
+	case ProRataWorkingDays:
+		if in.WorkingDays > 0 && in.UnpaidLeaveDays > 0 {
+			unpaid := math.Min(in.UnpaidLeaveDays, in.WorkingDays)
+			return roundShillings(in.MonthlyBasic * (in.WorkingDays - unpaid) / in.WorkingDays)
+		}
+		return roundShillings(in.MonthlyBasic)
+	default:
+		period := 30.0
+		if in.ProRata == ProRataCalendarDays && in.CalendarDays > 0 {
+			period = in.CalendarDays
+		}
+		worked := math.Max(0, math.Min(period, period-math.Max(0, in.UnpaidCalendar)))
+		daily := roundShillings(math.Max(0, in.MonthlyBasic) / period)
+		return roundShillings(daily * worked)
+	}
+}
+
 // round2 rounds to the cent. Payroll no longer uses it (see roundShillings);
 // it stays for the day counts in leave, which are not money.
 func round2(v float64) float64 {
@@ -112,9 +162,19 @@ type PayslipInput struct {
 	MonthlyBasic    float64
 	WorkingDays     float64
 	UnpaidLeaveDays float64
-	Components      []PayComponent
-	Bands           []TaxBand
-	Statutory       []StatutoryRate
+	// ProRata is how an unpaid absence reduces basic pay: ProRataFixed30 (the
+	// default, and what Finance's payroll sheet and the HR app do),
+	// ProRataWorkingDays or ProRataCalendarDays. Empty means the default.
+	ProRata string
+	// CalendarDays is the number of days in the pay month, and UnpaidCalendar
+	// the days of unpaid leave counted as calendar days (weekends inside the
+	// leave included). Only the fixed_30 and calendar_days methods read these
+	// two; working_days reads WorkingDays and UnpaidLeaveDays.
+	CalendarDays   float64
+	UnpaidCalendar float64
+	Components     []PayComponent
+	Bands          []TaxBand
+	Statutory      []StatutoryRate
 }
 
 // PayslipLine is one line of the computed payslip.
@@ -168,13 +228,10 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 		out.Currency = "UGX"
 	}
 
-	// Unpaid absence reduces the basic pro rata. Unpaid leave that did not
-	// reduce pay would make the leave type's `paid = false` mean nothing.
-	out.EarnedBasic = roundShillings(in.MonthlyBasic)
-	if in.WorkingDays > 0 && in.UnpaidLeaveDays > 0 {
-		unpaid := math.Min(in.UnpaidLeaveDays, in.WorkingDays)
-		out.EarnedBasic = roundShillings(in.MonthlyBasic * (in.WorkingDays - unpaid) / in.WorkingDays)
-	}
+	// Unpaid absence reduces the basic pro rata, by the company's method.
+	// Unpaid leave that did not reduce pay would make the leave type's
+	// `paid = false` mean nothing.
+	out.EarnedBasic = earnedBasic(in)
 
 	seq := 0
 	addLine := func(code, name, kind string, amount float64) {
