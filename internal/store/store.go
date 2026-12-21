@@ -4,6 +4,8 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"iag-erp/backend/internal/payeecrypto"
 )
 
 var (
@@ -45,6 +47,10 @@ type Store struct {
 	hrDepartment    string
 	// staffPaymentsInFinance: Finance pays staff money, not HR's Pay desk.
 	staffPaymentsInFinance bool
+	// staffPayeeSync: Finance may read confirmed staff payment details.
+	staffPayeeSync bool
+	// payeeKeys seals staff account numbers; nil until the key is set.
+	payeeKeys *payeecrypto.Keyring
 }
 
 // SetHRDepartment names the department whose people are HR, for the notes

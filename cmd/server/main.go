@@ -22,6 +22,7 @@ import (
 	"iag-erp/backend/internal/migrate"
 	"iag-erp/backend/internal/notify"
 	"iag-erp/backend/internal/outbox"
+	"iag-erp/backend/internal/payeecrypto"
 	"iag-erp/backend/internal/store"
 	"iag-erp/backend/internal/warehouse"
 )
@@ -81,6 +82,8 @@ func main() {
 	st.SetHRDepartment(cfg.HRBirthdayDepartmentCode)
 	st.SetLeaveCheckBasis(cfg.HRLeaveCheckBasis)
 	st.SetStaffPaymentsInFinance(cfg.StaffPaymentsInFinance)
+	st.SetStaffPayeeSync(cfg.StaffPayeeSync)
+	setUpPayeeKeys(ctx, cfg, st)
 	auditStore := auditlog.NewStore(pool)
 	outboxStore := outbox.NewStore(pool)
 
@@ -264,4 +267,30 @@ func newWarehouseClient(cfg *config.Config) *warehouse.Client {
 		ClientSecret: cfg.ServiceClientSecret,
 		Audience:     "iag.warehouse",
 	}))
+}
+
+// setUpPayeeKeys gives the store the key staff account numbers are sealed with,
+// and seals anything still in the clear. The service starts either way: with
+// no usable key, entering and confirming payment details are refused (503)
+// and nothing is ever stored unsealed.
+func setUpPayeeKeys(ctx context.Context, cfg *config.Config, st *store.Store) {
+	if cfg.StaffPayeeEncryptionKey == "" {
+		if n, err := st.PayeeClearRows(ctx); err == nil && n > 0 {
+			log.Printf("WARNING: %d staff payment details are held unsealed and STAFF_PAYEE_ENCRYPTION_KEY is not set", n)
+		}
+		log.Printf("erp: STAFF_PAYEE_ENCRYPTION_KEY unset: staff payment details cannot be entered, confirmed or read until it is set")
+		return
+	}
+	keys, err := payeecrypto.New(cfg.StaffPayeeEncryptionKey, cfg.StaffPayeeEncryptionKeyPrevious)
+	if err != nil {
+		log.Printf("erp: staff payment details stay closed: %v", err)
+		return
+	}
+	st.SetPayeeKeys(keys)
+	sealed, resealed, err := st.EncryptPayeeAccounts(ctx)
+	if err != nil {
+		log.Printf("erp: sealing staff payment details: %v", err)
+	} else if sealed+resealed > 0 {
+		log.Printf("erp: staff payment details sealed: %d new, %d moved to the current key", sealed, resealed)
+	}
 }

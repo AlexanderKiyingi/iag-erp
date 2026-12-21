@@ -47,8 +47,13 @@ var deskRoles = map[string][]string{
 	"payer":    {"erp.post_payroll"},
 	"director": {"erp.approve_payroll", "erp.view_recruitment", "erp.change_recruitment"},
 	"manager":  nil,
-	"staff":    nil,
-	"other":    nil,
+	// clerk enters staff payment details and lead confirms them (decision 2026-12-22).
+	"clerk": {"erp.view_payee_accounts", "erp.change_payee_accounts"},
+	"lead":  {"erp.view_payee_accounts", "erp.confirm_payee_accounts"},
+	// sup is a site supervisor: enters casual workers' details only at their assigned sites.
+	"sup":   {"erp.change_payee_accounts_site"},
+	"staff": nil,
+	"other": nil,
 }
 
 func newDesks(t *testing.T) *desks {
@@ -77,6 +82,13 @@ func newDesks(t *testing.T) *desks {
 		t.Fatal(err)
 	}
 	st := store.New(pool)
+	st.SetPayeeKeys(testPayeeKeys(t))
+	// Tests in this package share one database and several type the same
+	// account number. A number held by two people is flagged and needs a
+	// reason to confirm, so what earlier tests left active is set aside.
+	if _, err := pool.Exec(ctx, `UPDATE erp_staff_payee_accounts SET status = 'superseded' WHERE status IN ('pending', 'confirmed')`); err != nil {
+		t.Fatal(err)
+	}
 	d := &desks{t: t, ctx: ctx, pool: pool, st: st, key: key, prefix: "D" + strings.ToUpper(uuid.NewString()[:8])}
 	d.api = &API{Cfg: &config.Config{ServiceName: "erp-test", FinanceClientID: "iag-finance"}, Store: st}
 	d.router = NewRouter(RouterDeps{API: d.api, StrictRBAC: true,

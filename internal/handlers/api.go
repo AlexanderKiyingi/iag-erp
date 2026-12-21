@@ -58,7 +58,11 @@ func writeStoreError(c *gin.Context, err error) {
 	if tooLarge(c, err) {
 		return
 	}
+	var noKey store.PayeeKeyMissing
 	switch {
+	case errors.As(err, &noKey):
+		// Payee details are never kept or served unsealed: say so, plainly.
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": noKey.Error(), "code": "payee_key_missing"})
 	case errors.Is(err, store.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 	case errors.Is(err, store.ErrConflict):

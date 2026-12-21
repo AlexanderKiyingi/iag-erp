@@ -246,6 +246,40 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/finance/staff-payables/paid", finance, api.RecordFinancePayment)
 		v1.GET("/finance/hr-vouchers", finance, api.PastVouchers)
 
+		// Where staff money is paid to (decision 2026-12-22): entered by one
+		// person, confirmed by another; Finance reads the confirmed ones with
+		// its own sign-in. Numbers are masked in every answer but the review.
+		// A site supervisor holds only the site permission: the store limits
+		// them to casual workers at the sites assigned to them.
+		enterPayee := appmw.RequireAnyPermission("erp.change_payee_accounts", "erp.change_payee_accounts_site")
+		v1.GET("/payee-accounts/status", appmw.RequireAnyPermission("erp.view_payee_accounts", "erp.change_payee_accounts", "erp.confirm_payee_accounts"), api.PayeeStatus)
+		v1.GET("/payee-accounts", appmw.RequireAnyPermission("erp.view_payee_accounts", "erp.change_payee_accounts", "erp.confirm_payee_accounts"), api.ListPayeeAccounts)
+		v1.GET("/employees/:employee_no/payee-accounts", appmw.RequirePermission("erp.view_payee_accounts"), api.EmployeePayeeAccounts)
+		v1.POST("/employees/:employee_no/payee-accounts", appmw.RequirePermission("erp.change_payee_accounts"), api.EnterPayeeAccount)
+		v1.POST("/payee-accounts/resend", appmw.RequirePermission("erp.confirm_payee_accounts"), api.ResendPayeeAccounts)
+		v1.GET("/payee-accounts/:id/review", appmw.RequirePermission("erp.confirm_payee_accounts"), api.ReviewPayeeAccount)
+		v1.POST("/payee-accounts/:id/decide", appmw.RequirePermission("erp.confirm_payee_accounts"), api.DecidePayeeAccount)
+		v1.POST("/payee-accounts/:id/withdraw", enterPayee, api.WithdrawPayeeAccount)
+		v1.POST("/payee-accounts/:id/retire", appmw.RequirePermission("erp.change_payee_accounts"), api.RetirePayeeAccount)
+		v1.GET("/finance/staff-payees", finance, api.FinancePayees)
+
+		// Casual workers' details take the same road, one at a time or as a
+		// list for a site (decision 2026-12-22).
+		anyPayee := appmw.RequireAnyPermission("erp.view_payee_accounts", "erp.change_payee_accounts", "erp.change_payee_accounts_site", "erp.confirm_payee_accounts")
+		v1.GET("/casual-payee-accounts/:worker_no", appmw.RequirePermission("erp.view_payee_accounts"), api.CasualPayeeAccounts)
+		v1.POST("/casual-payee-accounts/:worker_no", enterPayee, api.EnterCasualPayeeAccount)
+		v1.GET("/payee-batches", anyPayee, api.ListPayeeBatches)
+		v1.POST("/payee-batches", enterPayee, api.SubmitPayeeBatch)
+		v1.POST("/payee-batches/import-casual-mobile-money", appmw.RequirePermission("erp.change_payee_accounts"), api.ImportCasualMobileMoney)
+		v1.GET("/payee-batches/:id", anyPayee, api.PayeeBatch)
+		v1.GET("/payee-batches/:id/review", appmw.RequirePermission("erp.confirm_payee_accounts"), api.ReviewPayeeBatch)
+		v1.POST("/payee-batches/:id/decide", appmw.RequirePermission("erp.confirm_payee_accounts"), api.DecidePayeeBatch)
+		v1.POST("/payee-batches/:id/withdraw", enterPayee, api.WithdrawPayeeBatch)
+		v1.GET("/payee-accounts/shared-numbers", appmw.RequirePermission("erp.confirm_payee_accounts"), api.SharedPayeeNumbers)
+		v1.GET("/payee-sites", appmw.RequirePermission("erp.change_payee_accounts"), api.ListPayeeSites)
+		v1.GET("/employees/:employee_no/payee-sites", appmw.RequirePermission("erp.change_payee_accounts"), api.EmployeePayeeSites)
+		v1.PUT("/employees/:employee_no/payee-sites", appmw.RequirePermission("erp.change_payee_accounts"), api.SetPayeeSites)
+
 		// Contracts and leaving.
 		v1.GET("/exits", appmw.RequirePermission("erp.view_employee"), api.ListExits)
 		v1.POST("/employees/:employee_no/employment", appmw.RequirePermission("erp.change_employee"), api.ChangeEmployment)
