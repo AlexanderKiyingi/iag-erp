@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -42,6 +43,37 @@ type Store struct {
 	rosterChanged   func()
 	workWeek        WorkWeek
 	leaveCheckBasis string
+	// loc is the timezone work dates are taken in. Nil means Africa/Kampala.
+	loc *time.Location
+}
+
+// SetLocation sets the timezone work dates are taken in. A punch at 01:00 in
+// Kampala belongs to that local date, not to UTC's previous day.
+func (s *Store) SetLocation(loc *time.Location) {
+	if loc != nil {
+		s.loc = loc
+	}
+}
+
+// kampala is UTC+3 with no daylight saving. The fixed zone is the fallback
+// when the tz database is missing from the container image.
+var kampala = func() *time.Location {
+	if l, err := time.LoadLocation("Africa/Kampala"); err == nil {
+		return l
+	}
+	return time.FixedZone("EAT", 3*60*60)
+}()
+
+func (s *Store) location() *time.Location {
+	if s.loc != nil {
+		return s.loc
+	}
+	return kampala
+}
+
+// localWorkDate is the calendar date of t in the work timezone.
+func (s *Store) localWorkDate(t time.Time) string {
+	return t.In(s.location()).Format("2006-01-02")
 }
 
 // SetLeaveCheckBasis selects which balance a new leave request is checked

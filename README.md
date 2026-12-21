@@ -33,6 +33,10 @@ Enterprise resource planning microservice for the IAG platform — HR (employees
 | GET/POST | `/attendance` | view/change attendance | Daily attendance upsert |
 | POST | `/attendance/clock-in` | `erp.change_attendance` | Clock in now (auto `leave` if on approved leave) |
 | POST | `/attendance/clock-out` | `erp.change_attendance` | Clock out now |
+| POST | `/attendance/device-punches` | `erp.record_device_punch` (iag-access-devices service only) | Punches from attendance devices; resends are no-ops; works out the day's clock-in/out unless HR locked it |
+| GET | `/attendance/punches?employee_no=&date=` | `erp.view_attendance` | The punches behind one person's day |
+
+Work dates are taken in `HR_TIMEZONE` (default `Africa/Kampala`), not UTC. A day edited through `POST /attendance` or `/attendance/import` is locked: later device punches are stored but don't change it.
 | GET | `/integrations/status` | `erp.view_hr_overview` | Module/integration summary |
 
 Payroll journal posting remains in **iag-finance**; ERP owns workforce master data and leave/attendance workflow.

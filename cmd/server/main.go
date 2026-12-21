@@ -77,6 +77,11 @@ func main() {
 	// request costs and what the resulting liability is worth.
 	st.SetWorkWeek(store.ParseWorkWeek(cfg.HRWorkWeek))
 	st.SetLeaveCheckBasis(cfg.HRLeaveCheckBasis)
+	if loc, err := time.LoadLocation(cfg.HRTimezone); err == nil {
+		st.SetLocation(loc)
+	} else {
+		log.Printf("HR_TIMEZONE %q not loadable (%v); work dates use Africa/Kampala", cfg.HRTimezone, err)
+	}
 	auditStore := auditlog.NewStore(pool)
 	outboxStore := outbox.NewStore(pool)
 

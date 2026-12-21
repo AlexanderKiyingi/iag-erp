@@ -113,6 +113,11 @@ type AttendanceRecord struct {
 	AccuracyM        *float64 `json:"accuracy_m,omitempty"`
 	WifiBSSID        string   `json:"wifi_bssid"`
 	VerificationNote string   `json:"verification_note"`
+	// Source is where the day came from: device, phone, manual or import
+	// (blank before migration 030). LockedByHR means an HR officer settled
+	// the day, so later device punches no longer change it.
+	Source     string `json:"source"`
+	LockedByHR bool   `json:"locked_by_hr"`
 	// Hours is computed from the two clocks on read, never stored: a copy
 	// disagrees with them the first time either is corrected.
 	Hours     float64   `json:"hours"`
@@ -942,7 +947,7 @@ func (s *Store) ListAttendanceScoped(ctx context.Context, workDate, plantCode, d
 		SELECT a.id, a.employee_id, e.employee_no, e.first_name || ' ' || e.last_name,
 		       a.work_date, a.clock_in, a.clock_out, a.status, a.location, a.method, a.notes,
 		       a.department_code, a.block, a.latitude, a.longitude, a.accuracy_m,
-		       a.wifi_bssid, a.verification_note, a.created_at
+		       a.wifi_bssid, a.verification_note, a.source, a.locked_by_hr, a.created_at
 		FROM erp_attendance_records a
 		JOIN erp_employees e ON e.id = a.employee_id
 		LEFT JOIN erp_departments d ON d.id = e.department_id
@@ -982,7 +987,7 @@ func (s *Store) ListAttendanceScoped(ctx context.Context, workDate, plantCode, d
 		if err := rows.Scan(&a.ID, &a.EmployeeID, &a.EmployeeNo, &a.EmployeeName,
 			&a.WorkDate, &a.ClockIn, &a.ClockOut, &a.Status, &a.Location, &a.Method, &a.Notes,
 			&a.DepartmentCode, &a.Block, &a.Latitude, &a.Longitude, &a.AccuracyM,
-			&a.WifiBSSID, &a.VerificationNote, &a.CreatedAt); err != nil {
+			&a.WifiBSSID, &a.VerificationNote, &a.Source, &a.LockedByHR, &a.CreatedAt); err != nil {
 			return nil, err
 		}
 		a.Hours = attendanceHours(a.ClockIn, a.ClockOut)
@@ -1026,6 +1031,11 @@ type CreateAttendanceInput struct {
 	AccuracyM        *float64 `json:"accuracy_m"`
 	WifiBSSID        string   `json:"wifi_bssid"`
 	VerificationNote string   `json:"verification_note"`
+
+	// Set by the server, never by the caller: the handler that writes the
+	// row knows whether it is a manual edit, an import or a phone punch.
+	Source     string `json:"-"`
+	LockedByHR bool   `json:"-"`
 }
 
 func (s *Store) UpsertAttendance(ctx context.Context, in CreateAttendanceInput) (*AttendanceRecord, error) {
@@ -1065,8 +1075,9 @@ func (s *Store) UpsertAttendance(ctx context.Context, in CreateAttendanceInput) 
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO erp_attendance_records
 			(employee_id, work_date, clock_in, clock_out, status, location, method, notes,
-			 department_code, block, latitude, longitude, accuracy_m, wifi_bssid, verification_note)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+			 department_code, block, latitude, longitude, accuracy_m, wifi_bssid, verification_note,
+			 source, locked_by_hr)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 		ON CONFLICT (employee_id, work_date) DO UPDATE SET
 		  clock_in = COALESCE(EXCLUDED.clock_in, erp_attendance_records.clock_in),
 		  clock_out = COALESCE(EXCLUDED.clock_out, erp_attendance_records.clock_out),
@@ -1083,12 +1094,17 @@ func (s *Store) UpsertAttendance(ctx context.Context, in CreateAttendanceInput) 
 		  longitude = COALESCE(EXCLUDED.longitude, erp_attendance_records.longitude),
 		  accuracy_m = COALESCE(EXCLUDED.accuracy_m, erp_attendance_records.accuracy_m),
 		  wifi_bssid = COALESCE(NULLIF(EXCLUDED.wifi_bssid, ''), erp_attendance_records.wifi_bssid),
-		  verification_note = COALESCE(NULLIF(EXCLUDED.verification_note, ''), erp_attendance_records.verification_note)
+		  verification_note = COALESCE(NULLIF(EXCLUDED.verification_note, ''), erp_attendance_records.verification_note),
+		  source = COALESCE(NULLIF(EXCLUDED.source, ''), erp_attendance_records.source),
+		  -- Once HR has settled a day it stays settled; a phone punch does not
+		  -- unlock it.
+		  locked_by_hr = erp_attendance_records.locked_by_hr OR EXCLUDED.locked_by_hr
 		RETURNING id`,
 		empID, workDate, clockIn, clockOut, status, in.Location, in.Method, in.Notes,
 		strings.ToUpper(strings.TrimSpace(in.DepartmentCode)), strings.TrimSpace(in.Block),
 		in.Latitude, in.Longitude, in.AccuracyM,
-		strings.TrimSpace(in.WifiBSSID), strings.TrimSpace(in.VerificationNote)).Scan(&id)
+		strings.TrimSpace(in.WifiBSSID), strings.TrimSpace(in.VerificationNote),
+		in.Source, in.LockedByHR).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
@@ -1104,32 +1120,36 @@ func (s *Store) UpsertAttendance(ctx context.Context, in CreateAttendanceInput) 
 	return nil, ErrNotFound
 }
 
+// ClockIn and ClockOut date the punch in the work timezone. They used to take
+// the date from UTC, which put a punch between 00:00 and 03:00 Kampala time on
+// the previous day.
 func (s *Store) ClockIn(ctx context.Context, employeeNo string) (*AttendanceRecord, error) {
 	now := time.Now().UTC()
-	workDate := now.Truncate(24 * time.Hour)
+	workDate := s.localWorkDate(now)
 	status := "present"
-	if onLeave, _ := s.isEmployeeOnLeaveToday(ctx, employeeNo, now); onLeave {
+	if onLeave, _ := s.isEmployeeOnLeaveToday(ctx, employeeNo, workDate); onLeave {
 		status = "leave"
 	}
 	return s.UpsertAttendance(ctx, CreateAttendanceInput{
 		EmployeeNo: employeeNo,
-		WorkDate:   workDate.Format("2006-01-02"),
+		WorkDate:   workDate,
 		ClockIn:    now.Format(time.RFC3339),
 		Status:     status,
+		Source:     "phone",
 	})
 }
 
 func (s *Store) ClockOut(ctx context.Context, employeeNo string) (*AttendanceRecord, error) {
 	now := time.Now().UTC()
-	workDate := now.Truncate(24 * time.Hour)
 	return s.UpsertAttendance(ctx, CreateAttendanceInput{
 		EmployeeNo: employeeNo,
-		WorkDate:   workDate.Format("2006-01-02"),
+		WorkDate:   s.localWorkDate(now),
 		ClockOut:   now.Format(time.RFC3339),
+		Source:     "phone",
 	})
 }
 
-func (s *Store) isEmployeeOnLeaveToday(ctx context.Context, employeeNo string, day time.Time) (bool, error) {
+func (s *Store) isEmployeeOnLeaveToday(ctx context.Context, employeeNo string, day string) (bool, error) {
 	var onLeave bool
 	err := s.pool.QueryRow(ctx, `
 		SELECT EXISTS (

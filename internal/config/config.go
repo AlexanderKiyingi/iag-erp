@@ -50,6 +50,9 @@ type Config struct {
 	// (1 = Monday … 7 = Sunday). Leave is charged in working days, so this
 	// decides what a leave request costs. Defaults to Monday–Friday.
 	HRWorkWeek string
+	// HRTimezone is the timezone work dates are taken in (a punch at 01:00
+	// local belongs to the local date). Default Africa/Kampala.
+	HRTimezone string
 
 	// HRLeaveCheckBasis decides what a new leave request is checked against:
 	// "entitlement" (the whole year available from 1 January, the historical
@@ -106,6 +109,7 @@ func Load() (*Config, error) {
 		HRAppURL:                 strings.TrimRight(getenv("HR_APP_URL", ""), "/"),
 		HRScopeEnforced:          getenv("HR_SCOPE_ENFORCED", "false") == "true",
 		HRWorkWeek:               getenv("HR_WORK_WEEK", "1,2,3,4,5"),
+		HRTimezone:               getenv("HR_TIMEZONE", "Africa/Kampala"),
 		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),
 		PayrollEnabled:           getenv("PAYROLL_ENABLED", "false") == "true",
 		EmployeeGroupSync:        getenv("EMPLOYEE_GROUP_SYNC", "false") == "true",
