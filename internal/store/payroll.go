@@ -39,6 +39,9 @@ var (
 	// about one month is a question for a person, not something to resolve by
 	// letting the last writer win.
 	ErrExternalRunConflict = errors.New("a computed payroll run already exists for this period")
+	// ErrTaxTableUnconfirmed means the run used a PAYE table other than the one
+	// its dates pick and Finance has not yet confirmed that choice.
+	ErrTaxTableUnconfirmed = errors.New("the PAYE table chosen for this run must be confirmed by Finance first")
 	// ErrPayslipNotBalanced means a supplied payslip's own figures do not add
 	// up. The service does not recompute an external payroll, but it will not
 	// store arithmetic that contradicts itself either.
@@ -85,6 +88,15 @@ type PayrollRun struct {
 	// Skipped names the employees left out and why. A run that silently covered
 	// fewer people than the roster would be indistinguishable from a correct one.
 	Skipped []PayrollSkip `json:"skipped,omitempty"`
+	// TaxTable is the PAYE table the run was computed with ("2023", "2026");
+	// TaxTableDefault is the one its dates would have picked. When they differ
+	// the run NeedsFinanceConfirmation and cannot be approved or posted until
+	// Finance confirms the choice.
+	TaxTable                 string     `json:"tax_table"`
+	TaxTableDefault          string     `json:"tax_table_default"`
+	NeedsFinanceConfirmation bool       `json:"needs_finance_confirmation"`
+	TaxTableConfirmedBy      string     `json:"tax_table_confirmed_by_employee_no,omitempty"`
+	TaxTableConfirmedAt      *time.Time `json:"tax_table_confirmed_at,omitempty"`
 }
 
 // PayrollSkip is one employee the run could not pay, and the reason.
@@ -98,13 +110,17 @@ type Payslip struct {
 	ID     uuid.UUID `json:"id"`
 	RunID  uuid.UUID `json:"run_id"`
 	Period string    `json:"period"`
+	// TaxTable is the PAYE table this payslip's tax was computed with.
+	TaxTable string `json:"tax_table"`
 	ComputedPayslip
 }
 
 const payrollRunColumns = `id, run_ref, period, status, currency, employee_count,
 	gross, taxable_gross, paye, nssf_employee, nssf_employer, other_deductions, net,
 	created_by_employee_no, approved_by_employee_no, approved_at, posted_at, notes,
-	source, source_engine, chain_stage, attrs, created_at, updated_at`
+	source, source_engine, chain_stage, attrs, created_at, updated_at,
+	tax_table, tax_table_default, needs_finance_confirmation,
+	tax_table_confirmed_by_employee_no, tax_table_confirmed_at`
 
 func scanPayrollRun(row pgx.Row) (*PayrollRun, error) {
 	var r PayrollRun
@@ -113,7 +129,9 @@ func scanPayrollRun(row pgx.Row) (*PayrollRun, error) {
 		&r.Gross, &r.TaxableGross, &r.PAYE, &r.NSSFEmployee, &r.NSSFEmployer,
 		&r.OtherDeductions, &r.Net, &r.CreatedByEmployeeNo, &r.ApprovedByEmployeeNo,
 		&r.ApprovedAt, &r.PostedAt, &r.Notes, &r.Source, &r.SourceEngine,
-		&r.ChainStage, &attrs, &r.CreatedAt, &r.UpdatedAt)
+		&r.ChainStage, &attrs, &r.CreatedAt, &r.UpdatedAt,
+		&r.TaxTable, &r.TaxTableDefault, &r.NeedsFinanceConfirmation,
+		&r.TaxTableConfirmedBy, &r.TaxTableConfirmedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -141,7 +159,11 @@ type payrollEmployee struct {
 // reworked as timesheets and allowances land, and keeping every intermediate
 // attempt would leave nobody able to say which draft was the one under review.
 // A posted period is refused outright.
-func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdBy, notes string, attrs map[string]any) (*PayrollRun, error) {
+//
+// taxTable names the PAYE table to compute with ("2023", "2026"). Empty means
+// the one the period's own date picks. A choice that differs from the date's
+// leaves the run needing Finance's confirmation before it can be approved.
+func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdBy, notes, taxTable string, attrs map[string]any) (*PayrollRun, error) {
 	periodStart, periodEnd, err := PeriodBounds(period)
 	if err != nil {
 		return nil, err
@@ -160,13 +182,19 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 		return nil, ErrPeriodAlreadyPosted
 	}
 
-	bands, err := s.LoadTaxBands(ctx, PayrollScheme, periodEnd)
+	defaultTable, err := s.DefaultTaxTable(ctx, PayrollScheme, periodEnd)
 	if err != nil {
 		return nil, err
 	}
-	if len(bands) == 0 {
-		return nil, fmt.Errorf("no %s tax bands effective on %s", PayrollScheme, periodEnd.Format("2006-01-02"))
+	taxTable = strings.TrimSpace(taxTable)
+	if taxTable == "" {
+		taxTable = defaultTable
 	}
+	bands, err := s.LoadTaxBandsForTable(ctx, PayrollScheme, taxTable)
+	if err != nil {
+		return nil, err
+	}
+	needsConfirm := taxTable != defaultTable
 	rates, err := s.LoadStatutoryRates(ctx, periodEnd)
 	if err != nil {
 		return nil, err
@@ -215,10 +243,11 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 	}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO erp_payroll_runs
-			(run_ref, period, status, currency, created_by_employee_no, notes, attrs)
-		VALUES ($1, $2, 'draft', $3, NULLIF($4,''), $5, $6)
+			(run_ref, period, status, currency, created_by_employee_no, notes, attrs,
+			 tax_table, tax_table_default, needs_finance_confirmation)
+		VALUES ($1, $2, 'draft', $3, NULLIF($4,''), $5, $6, $7, $8, $9)
 		RETURNING id`, run.RunRef, period, currency, createdBy, notes,
-		marshalAttrs(attrs)).Scan(&run.ID); err != nil {
+		marshalAttrs(attrs), taxTable, defaultTable, needsConfirm).Scan(&run.ID); err != nil {
 		return nil, err
 	}
 
@@ -257,7 +286,7 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 			Statutory:       rates,
 		})
 
-		if err := s.insertPayslipTx(ctx, tx, run.ID, emp.id, slip); err != nil {
+		if err := s.insertPayslipTx(ctx, tx, run.ID, emp.id, taxTable, slip); err != nil {
 			return nil, err
 		}
 
@@ -429,20 +458,20 @@ func (s *Store) unpaidLeaveDaysInPeriod(ctx context.Context, employeeID uuid.UUI
 	return total, totalCalendar, nil
 }
 
-func (s *Store) insertPayslipTx(ctx context.Context, tx pgx.Tx, runID, employeeID uuid.UUID, slip ComputedPayslip) error {
+func (s *Store) insertPayslipTx(ctx context.Context, tx pgx.Tx, runID, employeeID uuid.UUID, taxTable string, slip ComputedPayslip) error {
 	var payslipID uuid.UUID
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO erp_payslips (run_id, employee_id, employee_no, employee_name, department_code,
 			currency, basic, earned_basic, allowances, gross, taxable_gross, paye,
 			nssf_employee, nssf_employer, other_deductions, total_deductions, net,
-			working_days, unpaid_leave_days)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+			working_days, unpaid_leave_days, tax_table)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
 		RETURNING id`,
 		runID, employeeID, slip.EmployeeNo, slip.EmployeeName, slip.DepartmentCode,
 		slip.Currency, slip.Basic, slip.EarnedBasic, slip.Allowances, slip.Gross,
 		slip.TaxableGross, slip.PAYE, slip.NSSFEmployee, slip.NSSFEmployer,
 		slip.OtherDeductions, slip.TotalDeductions, slip.Net,
-		slip.WorkingDays, slip.UnpaidLeaveDays).Scan(&payslipID); err != nil {
+		slip.WorkingDays, slip.UnpaidLeaveDays, taxTable).Scan(&payslipID); err != nil {
 		return err
 	}
 	for _, line := range slip.Lines {
@@ -502,7 +531,7 @@ func (s *Store) ListPayrollRuns(ctx context.Context, period, status string, limi
 const payslipColumns = `p.id, p.run_id, r.period, p.employee_no, p.employee_name,
 	p.department_code, p.currency, p.basic, p.earned_basic, p.allowances, p.gross,
 	p.taxable_gross, p.paye, p.nssf_employee, p.nssf_employer, p.other_deductions,
-	p.total_deductions, p.net, p.working_days, p.unpaid_leave_days`
+	p.total_deductions, p.net, p.working_days, p.unpaid_leave_days, p.tax_table`
 
 const payslipFrom = `FROM erp_payslips p
 	JOIN erp_payroll_runs r ON r.id = p.run_id`
@@ -513,7 +542,7 @@ func scanPayslip(row pgx.Row) (*Payslip, error) {
 		&p.DepartmentCode, &p.Currency, &p.Basic, &p.EarnedBasic, &p.Allowances,
 		&p.Gross, &p.TaxableGross, &p.PAYE, &p.NSSFEmployee, &p.NSSFEmployer,
 		&p.OtherDeductions, &p.TotalDeductions, &p.Net, &p.WorkingDays,
-		&p.UnpaidLeaveDays)
+		&p.UnpaidLeaveDays, &p.TaxTable)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -636,10 +665,51 @@ func (s *Store) ApprovePayrollRun(ctx context.Context, id uuid.UUID, approvedBy 
 	if run.CreatedByEmployeeNo != nil && *run.CreatedByEmployeeNo == approvedBy {
 		return nil, ErrSelfApproval
 	}
+	if run.NeedsFinanceConfirmation && run.TaxTableConfirmedBy == "" {
+		return nil, ErrTaxTableUnconfirmed
+	}
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE erp_payroll_runs
 		SET status = 'approved', approved_by_employee_no = $2, approved_at = NOW(), updated_at = NOW()
 		WHERE id = $1 AND status = 'draft'`, id, approvedBy); err != nil {
+		return nil, err
+	}
+	return s.GetPayrollRun(ctx, id)
+}
+
+// ConfirmPayrollTaxTable is Finance confirming that a run may use the PAYE
+// table somebody chose against the one its dates pick. It is the same desk that
+// confirms the money rates (erp.post_payroll), and, as there, not the person who
+// ran payroll: a table that lowers or raises everyone's tax is not one person's
+// call.
+func (s *Store) ConfirmPayrollTaxTable(ctx context.Context, id uuid.UUID, d Desk) (*PayrollRun, error) {
+	if d.EmployeeNo == "" {
+		return nil, ErrForbidden
+	}
+	if !d.Finance {
+		return nil, ErrForbidden
+	}
+	run, err := s.GetPayrollRun(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status != "draft" {
+		return nil, ErrRunNotDraft
+	}
+	if !run.NeedsFinanceConfirmation {
+		return nil, refuse("this run uses the table its dates pick; there is nothing to confirm")
+	}
+	if run.TaxTableConfirmedBy != "" {
+		return nil, refuse("this table was already confirmed")
+	}
+	if run.CreatedByEmployeeNo != nil && sameNo(*run.CreatedByEmployeeNo, d.EmployeeNo) {
+		return nil, refuse("somebody other than who ran payroll has to confirm the PAYE table")
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE erp_payroll_runs
+		   SET tax_table_confirmed_by_employee_no = $2, tax_table_confirmed_at = NOW(), updated_at = NOW()
+		 WHERE id = $1 AND status = 'draft' AND needs_finance_confirmation
+		   AND tax_table_confirmed_by_employee_no = ''`, id, d.EmployeeNo); err != nil {
 		return nil, err
 	}
 	return s.GetPayrollRun(ctx, id)
@@ -657,6 +727,10 @@ func (s *Store) PostPayrollRun(ctx context.Context, id uuid.UUID) (*PayrollRun, 
 	}
 	if run.Status != "approved" {
 		return nil, ErrRunNotApproved
+	}
+	// Approval already refuses an unconfirmed table; this is the second lock.
+	if run.NeedsFinanceConfirmation && run.TaxTableConfirmedBy == "" {
+		return nil, ErrTaxTableUnconfirmed
 	}
 
 	tx, err := s.pool.Begin(ctx)

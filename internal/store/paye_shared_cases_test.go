@@ -167,3 +167,53 @@ func TestSharedUnpaidLeaveCases(t *testing.T) {
 		})
 	}
 }
+
+// Table cases: the PAYE table chosen by the person running payroll, forced
+// against what the pay date would pick. Resident only, like the cases above.
+type taxTableCase struct {
+	Name          string `json:"name"`
+	Period        string `json:"period"`
+	TaxTable      string `json:"tax_table"`
+	Resident      bool   `json:"resident"`
+	MonthlyIncome int64  `json:"monthly_income"`
+	PAYE          int64  `json:"paye_whole"`
+}
+
+func TestSharedTaxTableCases(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	raw, err := os.ReadFile("testdata/paye_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Cases []taxTableCase `json:"table_cases"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Cases) == 0 {
+		t.Fatal("no table cases loaded")
+	}
+	ran := 0
+	for _, c := range doc.Cases {
+		if !c.Resident {
+			continue // the HR service has one resident scale per table
+		}
+		c := c
+		t.Run(c.Name, func(t *testing.T) {
+			bands, err := s.LoadTaxBandsForTable(ctx, PayrollScheme, c.TaxTable)
+			if err != nil {
+				t.Fatalf("load table %s: %v", c.TaxTable, err)
+			}
+			if got, want := ComputePAYE(float64(c.MonthlyIncome), bands), float64(c.PAYE); got != want {
+				t.Errorf("PAYE = %.0f, want %.0f", got, want)
+			}
+		})
+		ran++
+	}
+	if ran == 0 {
+		t.Fatal("every case was skipped")
+	}
+}

@@ -27,6 +27,13 @@ func writePayrollError(c *gin.Context, err error) {
 			"error": "payroll must be approved by someone other than its preparer",
 			"code":  "self_approval",
 		})
+	case errors.Is(err, store.ErrTaxTableUnconfirmed):
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "Finance has to confirm the PAYE table chosen for this run first",
+			"code":  "tax_table_unconfirmed",
+		})
+	case errors.Is(err, store.ErrUnknownTaxTable):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "that PAYE table does not exist", "code": "unknown_tax_table"})
 	case errors.Is(err, store.ErrRunNotDraft):
 		c.JSON(http.StatusConflict, gin.H{"error": "run is no longer a draft", "code": "not_draft"})
 	case errors.Is(err, store.ErrRunNotApproved):
@@ -116,6 +123,10 @@ func (a *API) CreatePayrollRun(c *gin.Context) {
 		Period   string         `json:"period"`
 		Currency string         `json:"currency"`
 		Notes    string         `json:"notes"`
+		// TaxTable picks the PAYE table ("2023", "2026"); empty lets the
+		// period's date pick. A choice other than the date's needs Finance's
+		// confirmation before the run can be approved.
+		TaxTable string         `json:"tax_table"`
 		Attrs    map[string]any `json:"attrs"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
@@ -126,7 +137,7 @@ func (a *API) CreatePayrollRun(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "period is required (YYYY-MM)"})
 		return
 	}
-	item, err := a.Store.CreatePayrollRun(c.Request.Context(), body.Period, body.Currency, preparer, body.Notes, body.Attrs)
+	item, err := a.Store.CreatePayrollRun(c.Request.Context(), body.Period, body.Currency, preparer, body.Notes, body.TaxTable, body.Attrs)
 	if err != nil {
 		writePayrollError(c, err)
 		return
@@ -163,6 +174,46 @@ func (a *API) RecordExternalPayrollRun(c *gin.Context) {
 	// `skipped` is named rather than folded away: a payroll that covered fewer
 	// people than the caller sent must not read as a complete one.
 	c.JSON(http.StatusCreated, gin.H{"run": run, "skipped": skipped})
+}
+
+// ListTaxTables is the PAYE tables a run can be computed with, for the run
+// screen. ?period=YYYY-MM marks the one that period's date picks.
+func (a *API) ListTaxTables(c *gin.Context) {
+	asOf := time.Now().UTC()
+	if p := c.Query("period"); p != "" {
+		_, end, err := store.PeriodBounds(p)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "period must be YYYY-MM"})
+			return
+		}
+		asOf = end
+	}
+	items, err := a.Store.ListTaxTables(c.Request.Context(), store.PayrollScheme, asOf)
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+// ConfirmPayrollTaxTable is Finance confirming a PAYE table chosen against the
+// date. Routed under erp.post_payroll, the permission that confirms money rates.
+func (a *API) ConfirmPayrollTaxTable(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	d, ok := a.signedDesk(c)
+	if !ok {
+		return
+	}
+	item, err := a.Store.ConfirmPayrollTaxTable(c.Request.Context(), id, d)
+	if err != nil {
+		writePayrollError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
 }
 
 func (a *API) ApprovePayrollRun(c *gin.Context) {

@@ -229,7 +229,7 @@ func (s *Store) RecordExternalPayrollRun(
 		if slip.Currency == "" {
 			slip.Currency = currency
 		}
-		if err := s.insertPayslipTx(ctx, tx, run.ID, employeeID, slip); err != nil {
+		if err := s.insertPayslipTx(ctx, tx, run.ID, employeeID, "", slip); err != nil {
 			return nil, nil, err
 		}
 

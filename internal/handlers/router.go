@@ -323,6 +323,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			v1.GET("/payroll/runs/:id", appmw.RequirePermission("erp.view_payroll"), api.GetPayrollRun)
 			v1.GET("/payroll/runs/:id/payslips", appmw.RequirePermission("erp.view_payroll"), api.ListPayslips)
 			v1.POST("/payroll/runs", appmw.RequirePermission("erp.run_payroll"), api.CreatePayrollRun)
+			v1.GET("/payroll/tax-tables", appmw.RequirePermission("erp.run_payroll"), api.ListTaxTables)
+			v1.POST("/payroll/runs/:id/confirm-tax-table", appmw.RequirePermission("erp.post_payroll"), api.ConfirmPayrollTaxTable)
 			// Inside the PayrollEnabled group on purpose: the flag also gates listing,
 			// approving and posting, so a run that could be created but never read,
 			// approved or posted would be a write-only hole.

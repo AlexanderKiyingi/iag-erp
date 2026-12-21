@@ -36,7 +36,7 @@ All requests require `Authorization: Bearer <JWT>` except `/health` and `/ready`
 | Compensation | `GET|PUT /employees/:employee_no/compensation`, `GET .../compensation/history` |
 | Pay components | `GET|POST /employees/:employee_no/pay-components`, `DELETE .../pay-components/:component_id` |
 | Payslips (self-service) | `GET /employees/:employee_no/payslips` |
-| Payroll | `GET|POST /payroll/runs`, `GET /payroll/runs/:id`, `GET /payroll/runs/:id/payslips`, `POST /payroll/runs/:id/{approve,post,cancel}`, `GET /payroll/components` |
+| Payroll | `GET|POST /payroll/runs`, `GET /payroll/runs/:id`, `GET /payroll/runs/:id/payslips`, `POST /payroll/runs/:id/{approve,post,cancel}`, `GET /payroll/tax-tables`, `POST /payroll/runs/:id/confirm-tax-table`, `GET /payroll/components` |
 | Recruitment | `GET|POST /recruitment/requisitions`, `POST /recruitment/requisitions/:id/status`, `GET|POST /recruitment/applications`, `PATCH /recruitment/applications/:id` (rating, source), `POST /recruitment/applications/:id/{advance,hire}` |
 | Onboarding / offboarding | `GET /checklist-templates`, `GET|POST /checklists`, `GET /checklists/:id`, `POST /checklists/:id/{complete,cancel}`, `POST /checklist-items/:item_id/status` |
 | Performance | `GET|POST /performance/cycles`, `POST /performance/cycles/:id/status`, `GET|POST /performance/reviews`, `POST /performance/reviews/:id/advance`, `GET|POST /performance/goals`, `PATCH /performance/goals/:id`, `POST /performance/reviews/:id/{sign,remind}`, `GET|POST /performance/kpis`, `PATCH /performance/kpis/:id`, `POST /performance/kpis/:id/readings` |
@@ -119,6 +119,8 @@ They answer different questions and will differ mid-year; that is correct, not a
 ### Payroll lifecycle
 
 `POST /payroll/runs {period: "2026-07"}` → **draft** → `POST /payroll/runs/:id/approve` → **approved** → `POST /payroll/runs/:id/post` → **posted**.
+
+The PAYE table is chosen by whoever runs payroll: `POST /payroll/runs {period, tax_table: "2023"|"2026"}` (`GET /payroll/tax-tables?period=YYYY-MM` lists them and marks the one the date picks). Left out, the date picks it. A choice that differs from the date's leaves the run `needs_finance_confirmation`: it cannot be approved or posted until Finance (`erp.post_payroll`), not the person who ran it, calls `POST /payroll/runs/:id/confirm-tax-table`. The table is stored on the run and on every payslip (migration 038).
 
 - Recomputing a period replaces its draft. A posted period is refused (`409 period_posted`).
 - The draft response carries `skipped[]` — employees with no compensation record, who were left out. Show it; a run that quietly covered fewer people looks identical to a correct one.
