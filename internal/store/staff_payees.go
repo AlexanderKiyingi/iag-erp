@@ -40,10 +40,14 @@ type PayeeAccountInput struct {
 // PayeeAccount is a set of details as every HR answer shows it: the number is
 // masked to its last four.
 type PayeeAccount struct {
-	ID            uuid.UUID  `json:"id"`
-	Ref           string     `json:"ref"`
+	ID  uuid.UUID `json:"id"`
+	Ref string    `json:"ref"`
+	// EmployeeNo is the person's number: an employee's, or for a casual worker
+	// (PayeeKind "casual") their worker_no.
 	EmployeeNo    string     `json:"employee_no"`
 	EmployeeName  string     `json:"employee_name"`
+	PayeeKind     string     `json:"payee_kind"` // employee | casual
+	BatchRef      string     `json:"batch_ref"`  // PYB-2026-0001 when entered in a batch
 	Method        string     `json:"method"`
 	BankName      string     `json:"bank_name"`
 	Branch        string     `json:"branch"`
@@ -62,6 +66,9 @@ type PayeeAccount struct {
 	DecidedAt     *time.Time `json:"decided_at,omitempty"`
 	DecisionNote  string     `json:"decision_note"`
 	ConfirmedAt   *time.Time `json:"confirmed_at,omitempty"`
+	// linkedEmployeeNo is the staff number of a casual worker who has been
+	// moved to a contract: they may not confirm their own details either.
+	linkedEmployeeNo string
 }
 
 // PayeeAccountFull is the same with the whole number: for the confirmer's
@@ -73,7 +80,10 @@ type PayeeAccountFull struct {
 
 // PayeeFeedItem is one person's details as Finance reads them.
 type PayeeFeedItem struct {
-	Seq           int64     `json:"seq"`
+	Seq int64 `json:"seq"`
+	// EmployeeNo carries the person's number for both kinds: a casual worker's
+	// worker_no when PayeeKind is "casual".
+	PayeeKind     string    `json:"payeeKind"` // employee | casual
 	EmployeeNo    string    `json:"employee_no"`
 	EmployeeName  string    `json:"employee_name"`
 	Ref           string    `json:"ref"`
@@ -166,13 +176,17 @@ func (in PayeeAccountInput) clean() (PayeeAccountInput, error) {
 	return in, nil
 }
 
-const payeeCols = `a.id, a.ref, e.employee_no, TRIM(e.first_name || ' ' || e.last_name), a.method, a.bank_name, a.branch,
+const payeeCols = `a.id, a.ref, COALESCE(e.employee_no, c.worker_no), COALESCE(TRIM(e.first_name || ' ' || e.last_name), c.name),
+	CASE WHEN a.casual_id IS NULL THEN 'employee' ELSE 'casual' END, COALESCE(ce.employee_no, ''), COALESCE(b.ref, ''),
+	a.method, a.bank_name, a.branch,
 	a.account_name, a.account_number, a.swift_bic, a.provider, a.currency, a.status,
 	a.entered_by_employee_no, COALESCE(TRIM(eb.first_name || ' ' || eb.last_name), ''),
 	a.entered_at, a.decided_by_employee_no, COALESCE(TRIM(db.first_name || ' ' || db.last_name), ''),
 	a.decided_at, a.decision_note, a.confirmed_at`
 
-const payeeFrom = `FROM erp_staff_payee_accounts a JOIN erp_employees e ON e.id = a.employee_id
+const payeeFrom = `FROM erp_staff_payee_accounts a LEFT JOIN erp_employees e ON e.id = a.employee_id
+	LEFT JOIN erp_casual_workers c ON c.id = a.casual_id LEFT JOIN erp_employees ce ON ce.id = c.employee_id
+	LEFT JOIN erp_staff_payee_batches b ON b.id = a.batch_id
 	LEFT JOIN erp_employees eb ON eb.employee_no = a.entered_by_employee_no
 	LEFT JOIN erp_employees db ON db.employee_no = NULLIF(a.decided_by_employee_no, '')`
 
@@ -182,7 +196,7 @@ func scanPayee(row pgx.Row) (PayeeAccountFull, error) {
 	var f PayeeAccountFull
 	a := &f.PayeeAccount
 	var full string
-	err := row.Scan(&a.ID, &a.Ref, &a.EmployeeNo, &a.EmployeeName, &a.Method, &a.BankName, &a.Branch, &a.AccountName, &full,
+	err := row.Scan(&a.ID, &a.Ref, &a.EmployeeNo, &a.EmployeeName, &a.PayeeKind, &a.linkedEmployeeNo, &a.BatchRef, &a.Method, &a.BankName, &a.Branch, &a.AccountName, &full,
 		&a.SwiftBIC, &a.Provider, &a.Currency, &a.Status, &a.EnteredBy, &a.EnteredByName, &a.EnteredAt,
 		&a.DecidedBy, &a.DecidedByName, &a.DecidedAt, &a.DecisionNote, &a.ConfirmedAt)
 	a.AccountNumber, a.AccountLast4 = maskNumber(full)
@@ -194,6 +208,68 @@ func payeeEvent(ctx context.Context, q querier, id uuid.UUID, action, actor, not
 	_, err := q.Exec(ctx, `INSERT INTO erp_staff_payee_events (account_id, action, actor_employee_no, note) VALUES ($1, $2, $3, $4)`,
 		id, action, actor, note)
 	return err
+}
+
+// payeeWho is who details are for: an employee, or a casual worker.
+type payeeWho struct {
+	casual bool
+	id     uuid.UUID
+	no     string
+}
+
+// column is the account column that holds who is paid. It is one of two fixed
+// words, never typed.
+func (w payeeWho) column() string {
+	if w.casual {
+		return "casual_id"
+	}
+	return "employee_id"
+}
+
+// insertPayee records details waiting to be confirmed, inside a transaction
+// that already holds a lock on the person. One change waits at a time, and
+// the details already confirmed are refused as no change.
+func insertPayee(ctx context.Context, tx pgx.Tx, who payeeWho, in PayeeAccountInput, actorNo string, batchID *uuid.UUID, note string) (uuid.UUID, error) {
+	var waiting string
+	err := tx.QueryRow(ctx, `SELECT ref FROM erp_staff_payee_accounts WHERE `+who.column()+` = $1 AND status = 'pending'`, who.id).Scan(&waiting)
+	if err == nil {
+		return uuid.Nil, refuse("%s is already waiting to be confirmed; have it confirmed or withdraw it first", waiting)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, err
+	}
+	var same bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM erp_staff_payee_accounts WHERE `+who.column()+` = $1 AND status = 'confirmed'
+		AND method = $2 AND bank_name = $3 AND branch = $4 AND account_name = $5 AND account_number = $6 AND swift_bic = $7
+		AND provider = $8 AND currency = $9)`, who.id, in.Method, in.BankName, in.Branch, in.AccountName, in.AccountNumber,
+		in.SwiftBIC, in.Provider, in.Currency).Scan(&same); err != nil {
+		return uuid.Nil, err
+	}
+	if same {
+		return uuid.Nil, refuse("these are the details already confirmed for this person")
+	}
+	ref, err := nextRef(ctx, tx, "PAYEE")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var emp, cas *uuid.UUID
+	if who.casual {
+		cas = &who.id
+	} else {
+		emp = &who.id
+	}
+	var id uuid.UUID
+	if err := tx.QueryRow(ctx, `INSERT INTO erp_staff_payee_accounts (ref, employee_id, casual_id, batch_id, method, bank_name, branch,
+		account_name, account_number, swift_bic, provider, currency, entered_by_employee_no)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`, ref, emp, cas, batchID, in.Method, in.BankName,
+		in.Branch, in.AccountName, in.AccountNumber, in.SwiftBIC, in.Provider, in.Currency, actorNo).Scan(&id); err != nil {
+		return uuid.Nil, err
+	}
+	return id, payeeEvent(ctx, tx, id, "entered", actorNo, note)
+}
+
+func payeeByID(ctx context.Context, q querier, id uuid.UUID) (PayeeAccountFull, error) {
+	return scanPayee(q.QueryRow(ctx, `SELECT `+payeeCols+` `+payeeFrom+` WHERE a.id = $1`, id))
 }
 
 // EnterPayeeAccount records new details for a person, waiting for somebody
@@ -208,58 +284,79 @@ func (s *Store) EnterPayeeAccount(ctx context.Context, employeeNo string, in Pay
 	}
 	var out PayeeAccount
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
-		var empID uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT id FROM erp_employees WHERE employee_no = $1 FOR UPDATE`, strings.TrimSpace(employeeNo)).Scan(&empID); err != nil {
+		who := payeeWho{no: strings.TrimSpace(employeeNo)}
+		if err := tx.QueryRow(ctx, `SELECT id FROM erp_employees WHERE employee_no = $1 FOR UPDATE`, who.no).Scan(&who.id); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}
 			return err
 		}
-		var waiting string
-		err := tx.QueryRow(ctx, `SELECT ref FROM erp_staff_payee_accounts WHERE employee_id = $1 AND status = 'pending'`, empID).Scan(&waiting)
-		if err == nil {
-			return refuse("%s is already waiting to be confirmed; have it confirmed or withdraw it first", waiting)
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		var same bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM erp_staff_payee_accounts WHERE employee_id = $1 AND status = 'confirmed'
-			AND method = $2 AND bank_name = $3 AND branch = $4 AND account_name = $5 AND account_number = $6 AND swift_bic = $7
-			AND provider = $8 AND currency = $9)`, empID, in.Method, in.BankName, in.Branch, in.AccountName, in.AccountNumber,
-			in.SwiftBIC, in.Provider, in.Currency).Scan(&same); err != nil {
-			return err
-		}
-		if same {
-			return refuse("these are the details already confirmed for this person")
-		}
-		ref, err := nextRef(ctx, tx, "PAYEE")
+		id, err := insertPayee(ctx, tx, who, in, actorNo, nil, "")
 		if err != nil {
 			return err
 		}
-		var id uuid.UUID
-		if err := tx.QueryRow(ctx, `INSERT INTO erp_staff_payee_accounts (ref, employee_id, method, bank_name, branch, account_name,
-			account_number, swift_bic, provider, currency, entered_by_employee_no)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`, ref, empID, in.Method, in.BankName, in.Branch,
-			in.AccountName, in.AccountNumber, in.SwiftBIC, in.Provider, in.Currency, actorNo).Scan(&id); err != nil {
-			return err
-		}
-		if err := payeeEvent(ctx, tx, id, "entered", actorNo, ""); err != nil {
-			return err
-		}
-		f, err := scanPayee(tx.QueryRow(ctx, `SELECT `+payeeCols+` `+payeeFrom+` WHERE a.id = $1`, id))
+		f, err := payeeByID(ctx, tx, id)
 		out = f.PayeeAccount
 		return err
 	})
 	return out, err
 }
 
-// ListPayeeAccounts is a person's details with their history (employeeNo set),
-// or everybody's with one status, masked either way.
-func (s *Store) ListPayeeAccounts(ctx context.Context, employeeNo, status string) ([]PayeeAccount, error) {
+// casualPayee finds a casual worker by number and locks them. Only somebody
+// still working is paid to: a worker moved to a contract has an employee
+// record, and the details go there.
+func casualPayee(ctx context.Context, tx pgx.Tx, workerNo string) (payeeWho, string, error) {
+	who := payeeWho{casual: true, no: strings.TrimSpace(workerNo)}
+	var status, site string
+	if err := tx.QueryRow(ctx, `SELECT id, status, site FROM erp_casual_workers WHERE worker_no = $1 FOR UPDATE`, who.no).Scan(&who.id, &status, &site); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return who, "", ErrNotFound
+		}
+		return who, "", err
+	}
+	switch status {
+	case "converted":
+		return who, site, refuse("%s has been moved to a contract; enter the details on their staff record", who.no)
+	case "ended":
+		return who, site, refuse("%s has left; there is nobody to pay", who.no)
+	}
+	return who, site, nil
+}
+
+// EnterCasualPayeeAccount is EnterPayeeAccount for a casual worker, by worker_no.
+func (s *Store) EnterCasualPayeeAccount(ctx context.Context, workerNo string, in PayeeAccountInput, actorNo string) (PayeeAccount, error) {
+	if strings.TrimSpace(actorNo) == "" {
+		return PayeeAccount{}, ErrForbidden
+	}
+	in, err := in.clean()
+	if err != nil {
+		return PayeeAccount{}, err
+	}
+	var out PayeeAccount
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		who, _, err := casualPayee(ctx, tx, workerNo)
+		if err != nil {
+			return err
+		}
+		id, err := insertPayee(ctx, tx, who, in, actorNo, nil, "")
+		if err != nil {
+			return err
+		}
+		f, err := payeeByID(ctx, tx, id)
+		out = f.PayeeAccount
+		return err
+	})
+	return out, err
+}
+
+// ListPayeeAccounts is a person's details with their history (personNo set,
+// and kind "employee" or "casual" to say whose number it is), or everybody's
+// with one status, masked either way.
+func (s *Store) ListPayeeAccounts(ctx context.Context, kind, personNo, status string) ([]PayeeAccount, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+payeeCols+` `+payeeFrom+`
-		WHERE ($1 = '' OR e.employee_no = $1) AND ($2 = '' OR a.status = $2)
-		ORDER BY a.entered_at DESC, a.ref DESC LIMIT 500`, strings.TrimSpace(employeeNo), strings.TrimSpace(status))
+		WHERE ($1 = '' OR COALESCE(e.employee_no, c.worker_no) = $1)
+		  AND ($3 = '' OR CASE WHEN a.casual_id IS NULL THEN 'employee' ELSE 'casual' END = $3) AND ($2 = '' OR a.status = $2)
+		ORDER BY a.entered_at DESC, a.ref DESC LIMIT 500`, strings.TrimSpace(personNo), strings.TrimSpace(status), kind)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +386,7 @@ func confirmerConflict(a PayeeAccount, actorNo string) string {
 	switch {
 	case sameNo(a.EnteredBy, actorNo):
 		return "somebody other than who entered these details has to confirm them"
-	case sameNo(a.EmployeeNo, actorNo):
+	case a.PayeeKind == "employee" && sameNo(a.EmployeeNo, actorNo), sameNo(a.linkedEmployeeNo, actorNo):
 		return "you cannot confirm your own payment details"
 	}
 	return ""
@@ -320,6 +417,31 @@ func (s *Store) ReviewPayeeAccount(ctx context.Context, id uuid.UUID, actorNo st
 	return out, err
 }
 
+// decideLocked confirms or turns down details already locked and checked: the
+// writes and the history, without telling anybody.
+func decideLocked(ctx context.Context, tx pgx.Tx, f PayeeAccountFull, approve bool, note, actorNo string) error {
+	id := f.ID
+	action := "rejected"
+	if approve {
+		action = "confirmed"
+		// The set it replaces is kept, as superseded.
+		if _, err := tx.Exec(ctx, `UPDATE erp_staff_payee_accounts SET status = 'superseded'
+			WHERE status = 'confirmed' AND ((employee_id IS NOT NULL AND employee_id = (SELECT employee_id FROM erp_staff_payee_accounts WHERE id = $1))
+			  OR (casual_id IS NOT NULL AND casual_id = (SELECT casual_id FROM erp_staff_payee_accounts WHERE id = $1)))`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE erp_staff_payee_accounts SET status = 'confirmed', decided_by_employee_no = $2,
+			decided_at = NOW(), confirmed_at = NOW(), decision_note = $3, seq = nextval('erp_staff_payee_feed_seq') WHERE id = $1`,
+			id, actorNo, note); err != nil {
+			return err
+		}
+	} else if _, err := tx.Exec(ctx, `UPDATE erp_staff_payee_accounts SET status = 'rejected', decided_by_employee_no = $2,
+		decided_at = NOW(), decision_note = $3 WHERE id = $1`, id, actorNo, note); err != nil {
+		return err
+	}
+	return payeeEvent(ctx, tx, id, action, actorNo, note)
+}
+
 // DecidePayeeAccount confirms or turns down details. Confirming makes them the
 // person's details from now on (the confirmed set they replace is kept as
 // superseded) and gives them the number Finance reads by.
@@ -343,23 +465,7 @@ func (s *Store) DecidePayeeAccount(ctx context.Context, id uuid.UUID, approve bo
 		if why := confirmerConflict(f.PayeeAccount, actorNo); why != "" {
 			return refuse("%s", why)
 		}
-		action, to := "rejected", "rejected"
-		if approve {
-			action, to = "confirmed", "confirmed"
-			if _, err := tx.Exec(ctx, `UPDATE erp_staff_payee_accounts SET status = 'superseded'
-				WHERE employee_id = (SELECT employee_id FROM erp_staff_payee_accounts WHERE id = $1) AND status = 'confirmed'`, id); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `UPDATE erp_staff_payee_accounts SET status = 'confirmed', decided_by_employee_no = $2,
-				decided_at = NOW(), confirmed_at = NOW(), decision_note = $3, seq = nextval('erp_staff_payee_feed_seq') WHERE id = $1`,
-				id, actorNo, note); err != nil {
-				return err
-			}
-		} else if _, err := tx.Exec(ctx, `UPDATE erp_staff_payee_accounts SET status = $4, decided_by_employee_no = $2,
-			decided_at = NOW(), decision_note = $3 WHERE id = $1`, id, actorNo, note, to); err != nil {
-			return err
-		}
-		if err := payeeEvent(ctx, tx, id, action, actorNo, note); err != nil {
+		if err := decideLocked(ctx, tx, f, approve, note, actorNo); err != nil {
 			return err
 		}
 		if p, err := findStaffer(ctx, tx, f.EnteredBy); err == nil {
@@ -371,7 +477,7 @@ func (s *Store) DecidePayeeAccount(ctx context.Context, id uuid.UUID, approve bo
 				return err
 			}
 		}
-		got, err := scanPayee(tx.QueryRow(ctx, `SELECT `+payeeCols+` `+payeeFrom+` WHERE a.id = $1`, id))
+		got, err := payeeByID(ctx, tx, id)
 		out = got.PayeeAccount
 		return err
 	})
@@ -396,7 +502,7 @@ func (s *Store) WithdrawPayeeAccount(ctx context.Context, id uuid.UUID, actorNo 
 		if err := payeeEvent(ctx, tx, id, "withdrawn", actorNo, ""); err != nil {
 			return err
 		}
-		got, err := scanPayee(tx.QueryRow(ctx, `SELECT `+payeeCols+` `+payeeFrom+` WHERE a.id = $1`, id))
+		got, err := payeeByID(ctx, tx, id)
 		out = got.PayeeAccount
 		return err
 	})
@@ -428,7 +534,7 @@ func (s *Store) RetirePayeeAccount(ctx context.Context, id uuid.UUID, note, acto
 		if err := payeeEvent(ctx, tx, id, "retired", actorNo, note); err != nil {
 			return err
 		}
-		got, err := scanPayee(tx.QueryRow(ctx, `SELECT `+payeeCols+` `+payeeFrom+` WHERE a.id = $1`, id))
+		got, err := payeeByID(ctx, tx, id)
 		out = got.PayeeAccount
 		return err
 	})
@@ -467,9 +573,11 @@ func (s *Store) FinancePayees(ctx context.Context, after int64, limit int) ([]Pa
 		limit = 200
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT a.seq, e.employee_no, TRIM(e.first_name || ' ' || e.last_name), a.ref, a.status = 'confirmed', a.method, a.bank_name,
+		SELECT a.seq, CASE WHEN a.casual_id IS NULL THEN 'employee' ELSE 'casual' END, COALESCE(e.employee_no, c.worker_no),
+		       COALESCE(TRIM(e.first_name || ' ' || e.last_name), c.name), a.ref, a.status = 'confirmed', a.method, a.bank_name,
 		       a.branch, a.account_name, a.account_number, a.swift_bic, a.provider, a.currency, a.confirmed_at
-		FROM erp_staff_payee_accounts a JOIN erp_employees e ON e.id = a.employee_id
+		FROM erp_staff_payee_accounts a LEFT JOIN erp_employees e ON e.id = a.employee_id
+		LEFT JOIN erp_casual_workers c ON c.id = a.casual_id
 		WHERE a.seq > $1 AND a.status IN ('confirmed', 'retired') ORDER BY a.seq LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, err
@@ -477,7 +585,7 @@ func (s *Store) FinancePayees(ctx context.Context, after int64, limit int) ([]Pa
 	defer rows.Close()
 	for rows.Next() {
 		var i PayeeFeedItem
-		if err := rows.Scan(&i.Seq, &i.EmployeeNo, &i.EmployeeName, &i.Ref, &i.Active, &i.Method, &i.BankName, &i.Branch,
+		if err := rows.Scan(&i.Seq, &i.PayeeKind, &i.EmployeeNo, &i.EmployeeName, &i.Ref, &i.Active, &i.Method, &i.BankName, &i.Branch,
 			&i.AccountName, &i.AccountNumber, &i.SwiftBIC, &i.Provider, &i.Currency, &i.ConfirmedAt); err != nil {
 			return nil, err
 		}

@@ -260,6 +260,19 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/payee-accounts/:id/retire", appmw.RequirePermission("erp.change_payee_accounts"), api.RetirePayeeAccount)
 		v1.GET("/finance/staff-payees", finance, api.FinancePayees)
 
+		// Casual workers' details take the same road, one at a time or as a
+		// list for a site (decision 2026-12-22).
+		anyPayee := appmw.RequireAnyPermission("erp.view_payee_accounts", "erp.change_payee_accounts", "erp.confirm_payee_accounts")
+		v1.GET("/casual-payee-accounts/:worker_no", appmw.RequirePermission("erp.view_payee_accounts"), api.CasualPayeeAccounts)
+		v1.POST("/casual-payee-accounts/:worker_no", appmw.RequirePermission("erp.change_payee_accounts"), api.EnterCasualPayeeAccount)
+		v1.GET("/payee-batches", anyPayee, api.ListPayeeBatches)
+		v1.POST("/payee-batches", appmw.RequirePermission("erp.change_payee_accounts"), api.SubmitPayeeBatch)
+		v1.POST("/payee-batches/import-casual-mobile-money", appmw.RequirePermission("erp.change_payee_accounts"), api.ImportCasualMobileMoney)
+		v1.GET("/payee-batches/:id", anyPayee, api.PayeeBatch)
+		v1.GET("/payee-batches/:id/review", appmw.RequirePermission("erp.confirm_payee_accounts"), api.ReviewPayeeBatch)
+		v1.POST("/payee-batches/:id/decide", appmw.RequirePermission("erp.confirm_payee_accounts"), api.DecidePayeeBatch)
+		v1.POST("/payee-batches/:id/withdraw", appmw.RequirePermission("erp.change_payee_accounts"), api.WithdrawPayeeBatch)
+
 		// Contracts and leaving.
 		v1.GET("/exits", appmw.RequirePermission("erp.view_employee"), api.ListExits)
 		v1.POST("/employees/:employee_no/employment", appmw.RequirePermission("erp.change_employee"), api.ChangeEmployment)

@@ -22,13 +22,13 @@ func (a *API) PayeeStatus(c *gin.Context) {
 
 // ListPayeeAccounts lists details by status (waiting, confirmed...), masked.
 func (a *API) ListPayeeAccounts(c *gin.Context) {
-	items, err := a.Store.ListPayeeAccounts(c.Request.Context(), "", c.Query("status"))
+	items, err := a.Store.ListPayeeAccounts(c.Request.Context(), "", "", c.Query("status"))
 	answerItems(c, items, err)
 }
 
 // EmployeePayeeAccounts is one person's details with their history, masked.
 func (a *API) EmployeePayeeAccounts(c *gin.Context) {
-	items, err := a.Store.ListPayeeAccounts(c.Request.Context(), c.Param("employee_no"), "")
+	items, err := a.Store.ListPayeeAccounts(c.Request.Context(), "employee", c.Param("employee_no"), "")
 	if err == nil && len(items) == 0 {
 		if _, err := a.Store.GetEmployee(c.Request.Context(), c.Param("employee_no")); err != nil {
 			writeStoreError(c, err)
@@ -36,6 +36,135 @@ func (a *API) EmployeePayeeAccounts(c *gin.Context) {
 		}
 	}
 	answerItems(c, items, err)
+}
+
+// CasualPayeeAccounts is a casual worker's details with their history, masked.
+func (a *API) CasualPayeeAccounts(c *gin.Context) {
+	items, err := a.Store.ListPayeeAccounts(c.Request.Context(), "casual", c.Param("worker_no"), "")
+	if err == nil && len(items) == 0 {
+		if !a.Store.CasualExists(c.Request.Context(), c.Param("worker_no")) {
+			writeStoreError(c, store.ErrNotFound)
+			return
+		}
+	}
+	answerItems(c, items, err)
+}
+
+// EnterCasualPayeeAccount records details for a casual worker; they wait for a
+// second person to confirm them, like a staff member's.
+func (a *API) EnterCasualPayeeAccount(c *gin.Context) {
+	var body store.PayeeAccountInput
+	if !bind(c, &body) {
+		return
+	}
+	me, ok := a.requireSigner(c)
+	if !ok {
+		return
+	}
+	item, err := a.Store.EnterCasualPayeeAccount(c.Request.Context(), c.Param("worker_no"), body, me)
+	answer(c, item, err)
+}
+
+// ListPayeeBatches lists casual lists, waiting or decided.
+func (a *API) ListPayeeBatches(c *gin.Context) {
+	items, err := a.Store.ListPayeeBatches(c.Request.Context(), c.Query("status"))
+	answerItems(c, items, err)
+}
+
+// SubmitPayeeBatch enters a site's list of casual workers' details.
+func (a *API) SubmitPayeeBatch(c *gin.Context) {
+	var body store.PayeeBatchInput
+	if !bind(c, &body) {
+		return
+	}
+	me, ok := a.requireSigner(c)
+	if !ok {
+		return
+	}
+	item, err := a.Store.SubmitPayeeBatch(c.Request.Context(), body, me)
+	answer(c, item, err)
+}
+
+// PayeeBatch is one list with its entries, masked.
+func (a *API) PayeeBatch(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	item, err := a.Store.PayeeBatchDetail(c.Request.Context(), id)
+	answer(c, item, err)
+}
+
+// ReviewPayeeBatch shows the confirmer every waiting entry with its whole number.
+func (a *API) ReviewPayeeBatch(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	me, ok := a.requireSigner(c)
+	if !ok {
+		return
+	}
+	item, err := a.Store.ReviewPayeeBatch(c.Request.Context(), id, me)
+	if err != nil {
+		writeLifecycleError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, item)
+}
+
+// DecidePayeeBatch confirms a whole list, sending single entries back if asked.
+func (a *API) DecidePayeeBatch(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	var body struct {
+		Approve  *bool                       `json:"approve" binding:"required"`
+		Note     string                      `json:"note"`
+		Rejected []store.PayeeBatchRejection `json:"rejected"`
+	}
+	if !bind(c, &body) {
+		return
+	}
+	me, ok := a.requireSigner(c)
+	if !ok {
+		return
+	}
+	item, err := a.Store.DecidePayeeBatch(c.Request.Context(), id, *body.Approve, body.Note, body.Rejected, me)
+	answer(c, item, err)
+}
+
+// WithdrawPayeeBatch takes back a list still waiting.
+func (a *API) WithdrawPayeeBatch(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	me, ok := a.requireSigner(c)
+	if !ok {
+		return
+	}
+	item, err := a.Store.WithdrawPayeeBatch(c.Request.Context(), id, me)
+	answer(c, item, err)
+}
+
+// ImportCasualMobileMoney is the one-off: the free text on casual workers'
+// records becomes a list waiting to be confirmed. Nothing is confirmed.
+func (a *API) ImportCasualMobileMoney(c *gin.Context) {
+	var body struct {
+		Site string `json:"site"`
+	}
+	if c.Request.ContentLength > 0 && !bind(c, &body) {
+		return
+	}
+	me, ok := a.requireSigner(c)
+	if !ok {
+		return
+	}
+	item, err := a.Store.ImportCasualMobileMoney(c.Request.Context(), body.Site, me)
+	answer(c, item, err)
 }
 
 // EnterPayeeAccount records details for a person; they wait for a second

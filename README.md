@@ -53,6 +53,21 @@ Finance pays all staff money but holds no staff bank or mobile-money details; HR
 | POST | `/payee-accounts/resend` | `erp.confirm_payee_accounts` | The backfill: every confirmed set is offered to Finance again |
 | GET | `/finance/staff-payees` | service client `FINANCE_CLIENT_ID` only | What Finance reads; empty with `enabled:false` while the switch is off |
 
+**Casual workers** take the same road (decision 2026-12-22): the person is the casual worker's `worker_no`, with the same rules (enter, a different person confirms, never the payee, history kept, masked). For a big seasonal roster a supervisor or HR officer submits a **batch** for a site (`PYB-2026-0001`: one reference, many entries, all or nothing); one confirmer approves the whole batch, or sends single entries back, in one action. The confirmer may not be the submitter or anybody paid in the batch. The old free-text `mobile_money` on casual records is not trusted: a one-off import turns it into a batch of *pending* details for somebody else to confirm; it never confirms anything.
+
+| Method | Path | Permission | Description |
+|--------|------|------------|-------------|
+| GET/POST | `/casual-payee-accounts/:worker_no` | view / change | A casual worker's details and history, masked / enter new details |
+| GET | `/payee-batches?status=waiting` | any payee permission | Batches (`waiting`, `decided`, `all`) with counts |
+| POST | `/payee-batches` | change | `{site, note, entries:[{worker_no, method, provider, account_name, account_number, ...}]}`; one bad entry refuses the list and names the worker |
+| GET | `/payee-batches/:id` | any payee permission | A batch and its entries, masked |
+| GET | `/payee-batches/:id/review` | confirm | Every waiting entry with the whole number, no-store; refused to the submitter and to a payee in it |
+| POST | `/payee-batches/:id/decide` | confirm | `{approve, note, rejected:[{id, note}]}`: confirm all but the rejected entries, or (`approve:false`) send everything back with a reason |
+| POST | `/payee-batches/:id/withdraw` | change | The submitter takes back what still waits |
+| POST | `/payee-batches/import-casual-mobile-money` | change | `{site?}`: one-off; reads the free-text `mobile_money` of working casuals without details into a pending batch; reports what it skipped |
+
+The feed (`GET /finance/staff-payees`) gives every item `payeeKind` = `employee` or `casual`; `employee_no` carries the person's number for both (the `worker_no` for casuals). The single-entry routes (`/payee-accounts/:id/review|decide|withdraw|retire`) work on casual entries too.
+
 Switch: `STAFF_PAYEE_SYNC_ENABLED` (default `false`). Off, HR can still enter and confirm details; nothing is served to Finance. The three new permissions (`erp.view_payee_accounts`, `erp.change_payee_accounts`, `erp.confirm_payee_accounts`) must be added to authentication's catalogue and the gateway's service permissions before anyone holds them.
 
 ### Production orders
