@@ -245,6 +245,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/finance/staff-payables", finance, api.FinancePayables)
 		v1.POST("/finance/staff-payables/paid", finance, api.RecordFinancePayment)
 		v1.GET("/finance/hr-vouchers", finance, api.PastVouchers)
+		// The PAYE table is Finance's to define; Finance sends it here.
+		v1.PUT("/finance/payroll-tax-table", finance, api.ReceiveTaxTable)
 
 		// Contracts and leaving.
 		v1.GET("/exits", appmw.RequirePermission("erp.view_employee"), api.ListExits)
@@ -323,8 +325,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			v1.GET("/payroll/runs/:id", appmw.RequirePermission("erp.view_payroll"), api.GetPayrollRun)
 			v1.GET("/payroll/runs/:id/payslips", appmw.RequirePermission("erp.view_payroll"), api.ListPayslips)
 			v1.POST("/payroll/runs", appmw.RequirePermission("erp.run_payroll"), api.CreatePayrollRun)
-			v1.GET("/payroll/tax-tables", appmw.RequirePermission("erp.run_payroll"), api.ListTaxTables)
-			v1.POST("/payroll/runs/:id/confirm-tax-table", appmw.RequirePermission("erp.post_payroll"), api.ConfirmPayrollTaxTable)
+			v1.GET("/payroll/tax-table", appmw.RequirePermission("erp.view_payroll"), api.GetTaxTable)
 			// Inside the PayrollEnabled group on purpose: the flag also gates listing,
 			// approving and posting, so a run that could be created but never read,
 			// approved or posted would be a write-only hole.

@@ -1,28 +1,38 @@
--- 038: the PAYE table a payroll run used is chosen by whoever runs payroll,
--- and recorded on the run and on every payslip.
+-- 038: the PAYE table a payroll run used, and where it came from.
 --
--- The date still suggests the table (the scale in force at the end of the
--- period); tax_table_default keeps what the date would have picked, so a run
--- that used another table can be recognised later. A run whose choice differs
--- from the date's is marked needs_finance_confirmation, and cannot be approved
--- or posted until Finance (erp.post_payroll) confirms it -- somebody other
--- than the person who ran it.
+-- Finance defines the PAYE table in force ("2023" or "2026", decision
+-- 2026-12-22) and sends it here; the run takes it from the setting below. While
+-- Finance has not set one -- or has never reached this service -- the pay
+-- date picks the table, as before, and the run says so.
 --
--- A table's code is the year its scale takes effect ('2023', '2026'). Additive
--- and idempotent: nothing selects a table until a run asks for one.
+-- erp_payroll_tax_table_setting holds the last value Finance sent, kept so a
+-- Finance outage does not stop payroll. Runs and payslips record the table
+-- actually used. Additive and idempotent.
+CREATE TABLE IF NOT EXISTS erp_payroll_tax_table_setting (
+    only_row        BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (only_row),
+    -- '' means Finance cleared it: the pay date picks again.
+    tax_table       TEXT NOT NULL DEFAULT '' CHECK (tax_table IN ('', '2023', '2026')),
+    -- The scale applies to pay periods ending on or after this date.
+    effective_from  DATE,
+    set_by          TEXT NOT NULL DEFAULT '',
+    set_at          TIMESTAMPTZ,
+    received_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 ALTER TABLE erp_payroll_runs
     ADD COLUMN IF NOT EXISTS tax_table TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS tax_table_default TEXT NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS needs_finance_confirmation BOOLEAN NOT NULL DEFAULT false,
-    ADD COLUMN IF NOT EXISTS tax_table_confirmed_by_employee_no TEXT NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS tax_table_confirmed_at TIMESTAMPTZ;
+    -- 'finance' (Finance's setting) or 'pay_date' (Finance had not set one).
+    ADD COLUMN IF NOT EXISTS tax_table_source TEXT NOT NULL DEFAULT '',
+    -- When this service last heard the setting from Finance, if it used it.
+    ADD COLUMN IF NOT EXISTS tax_table_read_at TIMESTAMPTZ;
 
 ALTER TABLE erp_payslips
     ADD COLUMN IF NOT EXISTS tax_table TEXT NOT NULL DEFAULT '';
 
--- Runs computed here before the choice existed used the date's table: say so.
+-- Runs computed here before the setting existed used the date's table: say so.
 UPDATE erp_payroll_runs r
-   SET tax_table = t.code, tax_table_default = t.code
+   SET tax_table = t.code, tax_table_default = t.code, tax_table_source = 'pay_date'
   FROM (SELECT r2.id, to_char(MAX(b.effective_from), 'YYYY') AS code
           FROM erp_payroll_runs r2
           JOIN erp_tax_bands b ON b.scheme = 'UG_PAYE_MONTHLY'

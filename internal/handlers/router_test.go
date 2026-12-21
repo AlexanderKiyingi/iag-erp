@@ -59,8 +59,7 @@ func TestPayrollRoutesAreGatedByFlag(t *testing.T) {
 		{http.MethodPost, "/api/v1/payroll/runs"},
 		{http.MethodPost, "/api/v1/payroll/runs/:id/approve"},
 		{http.MethodPost, "/api/v1/payroll/runs/:id/post"},
-		{http.MethodPost, "/api/v1/payroll/runs/:id/confirm-tax-table"},
-		{http.MethodGet, "/api/v1/payroll/tax-tables"},
+		{http.MethodGet, "/api/v1/payroll/tax-table"},
 		// Externally-computed payroll is gated by the same flag. The flag also
 		// gates listing, approving and posting, so registering this outside the
 		// group would let a run be created that could never be read or paid.

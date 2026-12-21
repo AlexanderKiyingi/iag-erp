@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Payroll arithmetic.
@@ -376,54 +378,97 @@ func (s *Store) LoadStatutoryRates(ctx context.Context, asOf time.Time) ([]Statu
 	return out, rows.Err()
 }
 
-// TaxTable is one PAYE scale a payroll run can be computed against. Its code
-// is the year the scale takes effect ("2023", "2026"): what the run screen
-// offers, what a run and every payslip record.
-type TaxTable struct {
-	Code          string `json:"code"`
-	Name          string `json:"name"`
-	EffectiveFrom string `json:"effective_from"`
-	// Default is the table the pay period's own date would pick.
-	Default bool `json:"default"`
-}
-
-// ErrUnknownTaxTable means a run asked for a table that does not exist.
+// ErrUnknownTaxTable means a table that does not exist was asked for.
 var ErrUnknownTaxTable = errors.New("unknown PAYE table")
 
-// ListTaxTables returns every PAYE scale on file, newest first. Default marks
-// the one in force at asOf, so a run screen can preselect it.
-func (s *Store) ListTaxTables(ctx context.Context, scheme string, asOf time.Time) ([]TaxTable, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT to_char(effective_from, 'YYYY'), MAX(effective_from)
-		FROM erp_tax_bands WHERE scheme = $1
-		GROUP BY to_char(effective_from, 'YYYY')
-		ORDER BY 1 DESC`, scheme)
+// PayrollTaxTableSetting is the PAYE table Finance defined, as last received.
+type PayrollTaxTableSetting struct {
+	// TaxTable is "2023" or "2026"; empty means Finance cleared it.
+	TaxTable string `json:"tax_table"`
+	// EffectiveFrom: the table applies to pay periods ending on or after it.
+	EffectiveFrom *string    `json:"effective_from,omitempty"`
+	SetBy         string     `json:"set_by"`
+	SetAt         *time.Time `json:"set_at,omitempty"`
+	ReceivedAt    time.Time  `json:"received_at"`
+}
+
+// TaxTableChoice is the table a run uses and where it came from.
+type TaxTableChoice struct {
+	Table   string
+	Default string
+	// Source is "finance" or "pay_date".
+	Source string
+	ReadAt *time.Time
+}
+
+// GetTaxTableSetting returns what Finance last sent, or nil if never.
+func (s *Store) GetTaxTableSetting(ctx context.Context) (*PayrollTaxTableSetting, error) {
+	var t PayrollTaxTableSetting
+	var eff *time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT tax_table, effective_from, set_by, set_at, received_at
+		FROM erp_payroll_tax_table_setting WHERE only_row`).
+		Scan(&t.TaxTable, &eff, &t.SetBy, &t.SetAt, &t.ReceivedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []TaxTable{}
-	for rows.Next() {
-		var t TaxTable
-		var from time.Time
-		if err := rows.Scan(&t.Code, &from); err != nil {
-			return nil, err
-		}
-		t.EffectiveFrom = from.Format("2006-01-02")
-		t.Name = "PAYE scale from " + from.Format("2 January 2006")
-		out = append(out, t)
+	if eff != nil {
+		d := eff.Format("2006-01-02")
+		t.EffectiveFrom = &d
 	}
-	if err := rows.Err(); err != nil {
+	return &t, nil
+}
+
+// SetTaxTableSetting stores what Finance sent. Finance keeps the history; this
+// keeps the last value so payroll runs when Finance is unreachable.
+func (s *Store) SetTaxTableSetting(ctx context.Context, in PayrollTaxTableSetting) (*PayrollTaxTableSetting, error) {
+	if in.TaxTable != "" && in.TaxTable != "2023" && in.TaxTable != "2026" {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownTaxTable, in.TaxTable)
+	}
+	var eff any
+	if in.EffectiveFrom != nil && *in.EffectiveFrom != "" {
+		d, err := time.Parse("2006-01-02", *in.EffectiveFrom)
+		if err != nil {
+			return nil, ErrBadInput
+		}
+		eff = d
+	}
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO erp_payroll_tax_table_setting (only_row, tax_table, effective_from, set_by, set_at, received_at)
+		VALUES (TRUE, $1, $2, $3, $4, NOW())
+		ON CONFLICT (only_row) DO UPDATE SET tax_table = EXCLUDED.tax_table,
+		  effective_from = EXCLUDED.effective_from, set_by = EXCLUDED.set_by,
+		  set_at = EXCLUDED.set_at, received_at = NOW()`,
+		in.TaxTable, eff, in.SetBy, in.SetAt); err != nil {
 		return nil, err
 	}
-	// Newest first, so the first one in force on asOf is the date's default.
-	for i := range out {
-		if out[i].EffectiveFrom <= asOf.Format("2006-01-02") {
-			out[i].Default = true
-			break
-		}
+	return s.GetTaxTableSetting(ctx)
+}
+
+// TaxTableFor is the table a period uses: Finance's setting when it names one
+// that applies to the period, else the table the period's date picks.
+func (s *Store) TaxTableFor(ctx context.Context, scheme string, periodEnd time.Time) (TaxTableChoice, error) {
+	def, err := s.DefaultTaxTable(ctx, scheme, periodEnd)
+	if err != nil {
+		return TaxTableChoice{}, err
 	}
-	return out, nil
+	choice := TaxTableChoice{Table: def, Default: def, Source: "pay_date"}
+	set, err := s.GetTaxTableSetting(ctx)
+	if err != nil {
+		return TaxTableChoice{}, err
+	}
+	if set == nil || set.TaxTable == "" {
+		return choice, nil
+	}
+	if set.EffectiveFrom != nil && periodEnd.Format("2006-01-02") < *set.EffectiveFrom {
+		return choice, nil
+	}
+	read := set.ReceivedAt
+	choice.Table, choice.Source, choice.ReadAt = set.TaxTable, "finance", &read
+	return choice, nil
 }
 
 // DefaultTaxTable is the code of the table the date picks: the scale in force on asOf.

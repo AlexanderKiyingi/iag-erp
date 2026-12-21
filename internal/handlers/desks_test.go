@@ -865,51 +865,55 @@ func TestPayrollProRataSetting(t *testing.T) {
 	}
 }
 
-// The PAYE table is chosen by whoever runs payroll. A choice against the pay
-// date waits for Finance, who is not the person who ran it, and the run cannot
-// be approved before then.
-func TestPayrollTaxTableChoice(t *testing.T) {
+// The PAYE table is Finance's to define and reaches HR by Finance's own
+// service sign-in. Runs take it; nobody running payroll can pick another.
+func TestPayrollTaxTableFromFinance(t *testing.T) {
 	d := newDesks(t)
 	saved := deskRoles["hr"]
-	deskRoles["hr"] = append(append([]string{}, saved...), "erp.run_payroll", "erp.post_payroll")
+	deskRoles["hr"] = append(append([]string{}, saved...), "erp.run_payroll", "erp.post_payroll", "erp.view_payroll")
 	t.Cleanup(func() { deskRoles["hr"] = saved })
 	for _, who := range []string{"hr", "finance", "director"} {
 		d.sql(`UPDATE erp_employees SET user_id = $1 WHERE employee_no = $2`, d.sub(who), d.no(who))
 	}
-	d.sql(`DELETE FROM erp_payroll_runs WHERE period = '2024-06'`)
-	t.Cleanup(func() { d.sql(`DELETE FROM erp_payroll_runs WHERE period = '2024-06'`) })
-
-	// Tables on offer, for the run screen; the date marks the default.
-	tabs := d.call(200, "hr", "GET", "/payroll/tax-tables?period=2024-06", nil)
-	if def := find(d, tabs, "default", true); def["code"] != "2023" {
-		t.Fatalf("default for June 2024 = %v", def)
+	clean := func() {
+		d.sql(`DELETE FROM erp_payroll_runs WHERE period IN ('2024-06','2024-07')`)
+		d.sql(`DELETE FROM erp_payroll_tax_table_setting`)
 	}
-	find(d, tabs, "code", "2026")
-	d.call(403, "staff", "GET", "/payroll/tax-tables", nil)
-	d.call(400, "hr", "GET", "/payroll/tax-tables?period=nonsense", nil)
+	clean()
+	t.Cleanup(clean)
 
-	d.call(400, "hr", "POST", "/payroll/runs", m{"period": "2024-06", "tax_table": "1999"})
-	run := d.call(201, "hr", "POST", "/payroll/runs", m{"period": "2024-06", "tax_table": "2026"})
-	id := run["id"].(string)
-	if run["tax_table"] != "2026" || run["tax_table_default"] != "2023" || run["needs_finance_confirmation"] != true {
+	// Nothing set: the date rule, and the answer says so.
+	got := d.call(200, "hr", "GET", "/payroll/tax-table?period=2024-06", nil)
+	if got["tax_table"] != "2023" || got["source"] != "pay_date" {
+		t.Fatalf("unset = %v", got)
+	}
+	d.call(403, "staff", "GET", "/payroll/tax-table", nil)
+	d.call(400, "hr", "GET", "/payroll/tax-table?period=nonsense", nil)
+
+	// Only Finance's service sign-in can set it.
+	body := m{"tax_table": "2026", "set_by": "FIN-1"}
+	d.call(403, "finance", "PUT", "/finance/payroll-tax-table", body)
+	d.call(403, "hr", "PUT", "/finance/payroll-tax-table", body)
+	d.asService(403, "iag-procurement", "PUT", "/finance/payroll-tax-table", body)
+	d.asService(400, "iag-finance", "PUT", "/finance/payroll-tax-table", m{"tax_table": "1999"})
+	d.asService(200, "iag-finance", "PUT", "/finance/payroll-tax-table", body)
+
+	got = d.call(200, "hr", "GET", "/payroll/tax-table?period=2024-06", nil)
+	if got["tax_table"] != "2026" || got["tax_table_default"] != "2023" || got["source"] != "finance" {
+		t.Fatalf("set = %v", got)
+	}
+	// The runner has no say: a table in the body is ignored.
+	run := d.call(201, "hr", "POST", "/payroll/runs", m{"period": "2024-06", "tax_table": "2023"})
+	if run["tax_table"] != "2026" || run["tax_table_source"] != "finance" {
 		t.Fatalf("run = %v", run)
 	}
-	// Not approvable yet.
-	if got := d.call(409, "director", "POST", "/payroll/runs/"+id+"/approve", nil); got["code"] != "tax_table_unconfirmed" {
-		t.Fatalf("approve: %v", got)
-	}
-	// The runner holds the Finance grant too, and still cannot confirm.
-	d.call(409, "hr", "POST", "/payroll/runs/"+id+"/confirm-tax-table", nil)
-	// Neither can somebody without it.
-	d.call(403, "director", "POST", "/payroll/runs/"+id+"/confirm-tax-table", nil)
-	if got := d.call(200, "finance", "POST", "/payroll/runs/"+id+"/confirm-tax-table", nil); got["tax_table_confirmed_by_employee_no"] != d.no("finance") {
-		t.Fatalf("confirmed: %v", got)
-	}
-	d.call(200, "director", "POST", "/payroll/runs/"+id+"/approve", nil)
+	// No confirmation step any more: approval is not held up by the table.
+	d.call(200, "director", "POST", "/payroll/runs/"+run["id"].(string)+"/approve", nil)
 
-	// A run on the date's own table needs nothing.
-	plain := d.call(201, "hr", "POST", "/payroll/runs", m{"period": "2024-06"})
-	if plain["tax_table"] != "2023" || plain["needs_finance_confirmation"] != false {
+	// Cleared: the date rule again.
+	d.asService(200, "iag-finance", "PUT", "/finance/payroll-tax-table", m{"tax_table": ""})
+	plain := d.call(201, "hr", "POST", "/payroll/runs", m{"period": "2024-07"})
+	if plain["tax_table"] != "2023" || plain["tax_table_source"] != "pay_date" {
 		t.Fatalf("plain run = %v", plain)
 	}
 }
