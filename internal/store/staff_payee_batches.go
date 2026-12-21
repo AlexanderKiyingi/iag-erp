@@ -120,7 +120,7 @@ func newBatch(ctx context.Context, tx pgx.Tx, site, note, actorNo string) (uuid.
 // SubmitPayeeBatch enters the details of many casual workers at one site,
 // waiting for somebody else to confirm them. All or nothing: one entry that
 // cannot be taken refuses the list, naming the worker, so nothing is half in.
-func (s *Store) SubmitPayeeBatch(ctx context.Context, in PayeeBatchInput, actorNo string) (PayeeBatchDetail, error) {
+func (s *Store) SubmitPayeeBatch(ctx context.Context, in PayeeBatchInput, actorNo string, scope PayeeScope) (PayeeBatchDetail, error) {
 	if strings.TrimSpace(actorNo) == "" {
 		return PayeeBatchDetail{}, ErrForbidden
 	}
@@ -130,6 +130,9 @@ func (s *Store) SubmitPayeeBatch(ctx context.Context, in PayeeBatchInput, actorN
 	in.Site, in.Note = strings.TrimSpace(in.Site), strings.TrimSpace(in.Note)
 	if in.Site == "" {
 		return PayeeBatchDetail{}, refuse("say which site this list is for")
+	}
+	if err := scope.allowsSite(in.Site); err != nil {
+		return PayeeBatchDetail{}, err
 	}
 	if len(in.Entries) == 0 || len(in.Entries) > maxBatchEntries {
 		return PayeeBatchDetail{}, refuse("a list has 1 to %d workers", maxBatchEntries)
@@ -164,6 +167,9 @@ func (s *Store) SubmitPayeeBatch(ctx context.Context, in PayeeBatchInput, actorN
 			}
 			if site != "" && !strings.EqualFold(site, in.Site) {
 				return refuse("%s works at %s, not %s", who.no, site, in.Site)
+			}
+			if err := scope.allows(who.no, site); err != nil {
+				return err
 			}
 			if _, err := s.insertPayee(ctx, tx, who, cleaned[i], actorNo, &batchID, ""); err != nil {
 				return forWorker(who.no, err)
@@ -299,10 +305,14 @@ func (s *Store) ReviewPayeeBatch(ctx context.Context, id uuid.UUID, actorNo stri
 			return err
 		}
 		for i := range entries {
-			if err := s.reveal(&entries[i]); err != nil {
+			if err := s.withHolders(ctx, tx, &entries[i]); err != nil {
 				return err
 			}
-			if err := payeeEvent(ctx, tx, entries[i].ID, "reviewed", actorNo, ""); err != nil {
+			note := ""
+			if entries[i].SharedNumber {
+				note = "number also held by someone else"
+			}
+			if err := payeeEvent(ctx, tx, entries[i].ID, "reviewed", actorNo, note); err != nil {
 				return err
 			}
 		}
@@ -315,8 +325,8 @@ func (s *Store) ReviewPayeeBatch(ctx context.Context, id uuid.UUID, actorNo stri
 
 // DecidePayeeBatch confirms every waiting entry but the ones sent back, or
 // (approve false) sends the whole list back. Sending back needs a reason.
-func (s *Store) DecidePayeeBatch(ctx context.Context, id uuid.UUID, approve bool, note string, rejected []PayeeBatchRejection, actorNo string) (PayeeBatchResult, error) {
-	note = strings.TrimSpace(note)
+func (s *Store) DecidePayeeBatch(ctx context.Context, id uuid.UUID, approve bool, note, sharedReason string, shared []PayeeSharedReason, rejected []PayeeBatchRejection, actorNo string) (PayeeBatchResult, error) {
+	note, sharedReason = strings.TrimSpace(note), strings.TrimSpace(sharedReason)
 	if strings.TrimSpace(actorNo) == "" {
 		return PayeeBatchResult{}, ErrForbidden
 	}
@@ -336,6 +346,11 @@ func (s *Store) DecidePayeeBatch(ctx context.Context, id uuid.UUID, approve bool
 		}
 		reasons[r.ID] = r.Note
 	}
+	// A reason for one entry's shared number beats the list's.
+	sharedFor := map[uuid.UUID]string{}
+	for _, r := range shared {
+		sharedFor[r.ID] = strings.TrimSpace(r.Reason)
+	}
 	var out PayeeBatchResult
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		entries, err := lockBatch(ctx, tx, id, actorNo)
@@ -351,18 +366,48 @@ func (s *Store) DecidePayeeBatch(ctx context.Context, id uuid.UUID, approve bool
 				return refuse("an entry sent back is not waiting in this list")
 			}
 		}
+		// Entries about to be confirmed whose number somebody else holds need a
+		// reason; all are named, and nothing is half decided.
+		confirming := map[uuid.UUID]string{}
+		if approve {
+			var missing []string
+			for i := range entries {
+				e := &entries[i]
+				if _, back := reasons[e.ID]; back {
+					continue
+				}
+				if err := s.withHolders(ctx, tx, e); err != nil {
+					return err
+				}
+				if !e.SharedNumber {
+					continue
+				}
+				r := sharedFor[e.ID]
+				if r == "" {
+					r = sharedReason
+				}
+				if r == "" {
+					missing = append(missing, e.EmployeeNo+": "+sharedNote(e.SharedWith))
+					continue
+				}
+				confirming[e.ID] = r
+			}
+			if len(missing) > 0 {
+				return refuse("%s; give sharedReason (for the list, or per entry in sharedReasons), or send those entries back", strings.Join(missing, " | "))
+			}
+		}
 		for _, e := range entries {
 			why, back := reasons[e.ID]
 			switch {
 			case back:
 				out.RejectedNow++
-				err = decideLocked(ctx, tx, e, false, why, actorNo)
+				err = decideLocked(ctx, tx, e, false, why, "", actorNo)
 			case approve:
 				out.ConfirmedNow++
-				err = decideLocked(ctx, tx, e, true, note, actorNo)
+				err = decideLocked(ctx, tx, e, true, note, confirming[e.ID], actorNo)
 			default:
 				out.RejectedNow++
-				err = decideLocked(ctx, tx, e, false, note, actorNo)
+				err = decideLocked(ctx, tx, e, false, note, "", actorNo)
 			}
 			if err != nil {
 				return err
@@ -386,11 +431,14 @@ func (s *Store) DecidePayeeBatch(ctx context.Context, id uuid.UUID, approve bool
 
 // WithdrawPayeeBatch takes back every entry of a list still waiting. Only who
 // submitted it may.
-func (s *Store) WithdrawPayeeBatch(ctx context.Context, id uuid.UUID, actorNo string) (PayeeBatchDetail, error) {
+func (s *Store) WithdrawPayeeBatch(ctx context.Context, id uuid.UUID, actorNo string, scope PayeeScope) (PayeeBatchDetail, error) {
 	var out PayeeBatchDetail
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		b, err := batchByID(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := scope.allowsSite(b.Site); err != nil {
 			return err
 		}
 		if !sameNo(b.SubmittedBy, actorNo) {

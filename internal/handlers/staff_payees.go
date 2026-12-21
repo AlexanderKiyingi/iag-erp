@@ -6,8 +6,29 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	appmw "iag-erp/backend/internal/middleware"
 	"iag-erp/backend/internal/store"
 )
+
+const (
+	permChangePayee     = "erp.change_payee_accounts"
+	permChangePayeeSite = "erp.change_payee_accounts_site"
+)
+
+// payeeScope is how far the caller may enter details: central HR (the change
+// permission) is unscoped; a holder of only the site permission is limited to
+// the sites assigned to them.
+func (a *API) payeeScope(c *gin.Context, me string) (store.PayeeScope, bool) {
+	if appmw.AllowsPermission(c, permChangePayee) {
+		return store.UnscopedPayee, true
+	}
+	sites, err := a.Store.PayeeSitesOf(c.Request.Context(), me)
+	if err != nil {
+		writeStoreError(c, err)
+		return store.PayeeScope{}, false
+	}
+	return store.PayeeScope{Scoped: true, Sites: sites}, true
+}
 
 // Where staff money is paid to (decision 2026-12-22; migration 037). HR keeps
 // each person's bank or mobile-money details, entered by one person and
@@ -61,7 +82,11 @@ func (a *API) EnterCasualPayeeAccount(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := a.Store.EnterCasualPayeeAccount(c.Request.Context(), c.Param("worker_no"), body, me)
+	scope, ok := a.payeeScope(c, me)
+	if !ok {
+		return
+	}
+	item, err := a.Store.EnterCasualPayeeAccount(c.Request.Context(), c.Param("worker_no"), body, me, scope)
 	answer(c, item, err)
 }
 
@@ -81,7 +106,11 @@ func (a *API) SubmitPayeeBatch(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := a.Store.SubmitPayeeBatch(c.Request.Context(), body, me)
+	scope, ok := a.payeeScope(c, me)
+	if !ok {
+		return
+	}
+	item, err := a.Store.SubmitPayeeBatch(c.Request.Context(), body, me, scope)
 	answer(c, item, err)
 }
 
@@ -121,9 +150,13 @@ func (a *API) DecidePayeeBatch(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Approve  *bool                       `json:"approve" binding:"required"`
-		Note     string                      `json:"note"`
-		Rejected []store.PayeeBatchRejection `json:"rejected"`
+		Approve *bool  `json:"approve" binding:"required"`
+		Note    string `json:"note"`
+		// SharedReason covers every entry whose number somebody else holds;
+		// SharedReasons gives one entry its own.
+		SharedReason  string                      `json:"sharedReason"`
+		SharedReasons []store.PayeeSharedReason   `json:"sharedReasons"`
+		Rejected      []store.PayeeBatchRejection `json:"rejected"`
 	}
 	if !bind(c, &body) {
 		return
@@ -132,7 +165,7 @@ func (a *API) DecidePayeeBatch(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := a.Store.DecidePayeeBatch(c.Request.Context(), id, *body.Approve, body.Note, body.Rejected, me)
+	item, err := a.Store.DecidePayeeBatch(c.Request.Context(), id, *body.Approve, body.Note, body.SharedReason, body.SharedReasons, body.Rejected, me)
 	answer(c, item, err)
 }
 
@@ -146,7 +179,11 @@ func (a *API) WithdrawPayeeBatch(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := a.Store.WithdrawPayeeBatch(c.Request.Context(), id, me)
+	scope, ok := a.payeeScope(c, me)
+	if !ok {
+		return
+	}
+	item, err := a.Store.WithdrawPayeeBatch(c.Request.Context(), id, me, scope)
 	answer(c, item, err)
 }
 
@@ -211,6 +248,8 @@ func (a *API) DecidePayeeAccount(c *gin.Context) {
 	var body struct {
 		Approve *bool  `json:"approve" binding:"required"`
 		Note    string `json:"note"`
+		// SharedReason is needed to confirm a number somebody else holds.
+		SharedReason string `json:"sharedReason"`
 	}
 	if !bind(c, &body) {
 		return
@@ -219,7 +258,7 @@ func (a *API) DecidePayeeAccount(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := a.Store.DecidePayeeAccount(c.Request.Context(), id, *body.Approve, body.Note, me)
+	item, err := a.Store.DecidePayeeAccount(c.Request.Context(), id, *body.Approve, body.Note, body.SharedReason, me)
 	answer(c, item, err)
 }
 
@@ -233,7 +272,11 @@ func (a *API) WithdrawPayeeAccount(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := a.Store.WithdrawPayeeAccount(c.Request.Context(), id, me)
+	scope, ok := a.payeeScope(c, me)
+	if !ok {
+		return
+	}
+	item, err := a.Store.WithdrawPayeeAccount(c.Request.Context(), id, me, scope)
 	answer(c, item, err)
 }
 
@@ -295,4 +338,51 @@ func parseAfter(c *gin.Context) (int64, bool) {
 		return 0, false
 	}
 	return after, true
+}
+
+// SharedPayeeNumbers lists every number held by two or more people, masked,
+// with who holds it and why each was confirmed. For confirmers.
+func (a *API) SharedPayeeNumbers(c *gin.Context) {
+	items, err := a.Store.SharedPayeeNumbers(c.Request.Context())
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+// ListPayeeSites lists who may enter casual workers' details for which sites.
+func (a *API) ListPayeeSites(c *gin.Context) {
+	items, err := a.Store.ListPayeeSites(c.Request.Context(), "")
+	answerItems(c, items, err)
+}
+
+// EmployeePayeeSites is one person's sites.
+func (a *API) EmployeePayeeSites(c *gin.Context) {
+	items, err := a.Store.ListPayeeSites(c.Request.Context(), c.Param("employee_no"))
+	if err == nil && len(items) == 0 {
+		if _, err := a.Store.GetEmployee(c.Request.Context(), c.Param("employee_no")); err != nil {
+			writeStoreError(c, err)
+			return
+		}
+		items = []store.PayeeSiteAssignment{{EmployeeNo: c.Param("employee_no"), Sites: []store.PayeeSite{}}}
+	}
+	answerItems(c, items, err)
+}
+
+// SetPayeeSites replaces a person's sites (central HR).
+func (a *API) SetPayeeSites(c *gin.Context) {
+	var body struct {
+		Sites []string `json:"sites"`
+	}
+	if !bind(c, &body) {
+		return
+	}
+	me, ok := a.requireSigner(c)
+	if !ok {
+		return
+	}
+	item, err := a.Store.SetPayeeSites(c.Request.Context(), c.Param("employee_no"), body.Sites, me)
+	answer(c, item, err)
 }

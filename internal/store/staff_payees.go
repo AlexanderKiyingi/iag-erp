@@ -92,6 +92,11 @@ type PayeeAccount struct {
 	DecidedAt     *time.Time `json:"decided_at,omitempty"`
 	DecisionNote  string     `json:"decision_note"`
 	ConfirmedAt   *time.Time `json:"confirmed_at,omitempty"`
+	// SharedNumber: another person's pending or confirmed details carry the
+	// same number. Allowed, but the confirmer is told and must give a reason.
+	SharedNumber bool `json:"shared_number"`
+	// SharedReason is why the confirmer said sharing was right.
+	SharedReason string `json:"shared_reason"`
 	// enc is the sealed number, legacy a plaintext one from before sealing
 	// (emptied at boot once the key is set). Neither is ever sent.
 	enc, legacy string
@@ -105,6 +110,10 @@ type PayeeAccount struct {
 type PayeeAccountFull struct {
 	PayeeAccount
 	FullAccountNumber string `json:"account_number_full"`
+	// SharedWith is who else holds this number (names and staff or worker
+	// numbers), filled for the confirmer's review; SharedNote says it in words.
+	SharedWith []SharedHolder `json:"shared_with"`
+	SharedNote string         `json:"shared_note"`
 }
 
 // PayeeFeedItem is one person's details as Finance reads them.
@@ -204,7 +213,11 @@ const payeeCols = `a.id, a.ref, COALESCE(e.employee_no, c.worker_no), COALESCE(T
 	COALESCE(NULLIF(a.account_last4, ''), RIGHT(COALESCE(a.account_number, ''), 4)), a.swift_bic, a.provider, a.currency, a.status,
 	a.entered_by_employee_no, COALESCE(TRIM(eb.first_name || ' ' || eb.last_name), ''),
 	a.entered_at, a.decided_by_employee_no, COALESCE(TRIM(db.first_name || ' ' || db.last_name), ''),
-	a.decided_at, a.decision_note, a.confirmed_at`
+	a.decided_at, a.decision_note, a.confirmed_at, a.shared_reason,
+	(a.status IN ('pending', 'confirmed') AND a.account_hash <> '' AND EXISTS (SELECT 1 FROM erp_staff_payee_accounts o
+		LEFT JOIN erp_casual_workers oc ON oc.id = o.casual_id
+		WHERE o.id <> a.id AND o.status IN ('pending', 'confirmed') AND o.account_hash = a.account_hash
+		AND COALESCE(o.employee_id, oc.employee_id, o.casual_id) IS DISTINCT FROM COALESCE(a.employee_id, c.employee_id, a.casual_id)))`
 
 const payeeFrom = `FROM erp_staff_payee_accounts a LEFT JOIN erp_employees e ON e.id = a.employee_id
 	LEFT JOIN erp_casual_workers c ON c.id = a.casual_id LEFT JOIN erp_employees ce ON ce.id = c.employee_id
@@ -219,7 +232,7 @@ func scanPayee(row pgx.Row) (PayeeAccountFull, error) {
 	a := &f.PayeeAccount
 	err := row.Scan(&a.ID, &a.Ref, &a.EmployeeNo, &a.EmployeeName, &a.PayeeKind, &a.linkedEmployeeNo, &a.BatchRef, &a.Method, &a.BankName, &a.Branch, &a.AccountName, &a.enc, &a.legacy, &a.AccountLast4,
 		&a.SwiftBIC, &a.Provider, &a.Currency, &a.Status, &a.EnteredBy, &a.EnteredByName, &a.EnteredAt,
-		&a.DecidedBy, &a.DecidedByName, &a.DecidedAt, &a.DecisionNote, &a.ConfirmedAt)
+		&a.DecidedBy, &a.DecidedByName, &a.DecidedAt, &a.DecisionNote, &a.ConfirmedAt, &a.SharedReason, &a.SharedNumber)
 	if a.AccountLast4 != "" {
 		a.AccountNumber = "****" + a.AccountLast4
 	}
@@ -325,6 +338,20 @@ func (s *Store) reveal(f *PayeeAccountFull) error {
 	return nil
 }
 
+// withHolders opens the number and lists who else holds it, for the confirmer.
+func (s *Store) withHolders(ctx context.Context, q querier, f *PayeeAccountFull) error {
+	if err := s.reveal(f); err != nil {
+		return err
+	}
+	h, err := s.sharedHolders(ctx, q, *f)
+	if err != nil {
+		return err
+	}
+	f.SharedWith, f.SharedNote = h, sharedNote(h)
+	f.SharedNumber = len(h) > 0
+	return nil
+}
+
 func payeeByID(ctx context.Context, q querier, id uuid.UUID) (PayeeAccountFull, error) {
 	return scanPayee(q.QueryRow(ctx, `SELECT `+payeeCols+` `+payeeFrom+` WHERE a.id = $1`, id))
 }
@@ -384,7 +411,7 @@ func casualPayee(ctx context.Context, tx pgx.Tx, workerNo string) (payeeWho, str
 }
 
 // EnterCasualPayeeAccount is EnterPayeeAccount for a casual worker, by worker_no.
-func (s *Store) EnterCasualPayeeAccount(ctx context.Context, workerNo string, in PayeeAccountInput, actorNo string) (PayeeAccount, error) {
+func (s *Store) EnterCasualPayeeAccount(ctx context.Context, workerNo string, in PayeeAccountInput, actorNo string, scope PayeeScope) (PayeeAccount, error) {
 	if strings.TrimSpace(actorNo) == "" {
 		return PayeeAccount{}, ErrForbidden
 	}
@@ -397,8 +424,11 @@ func (s *Store) EnterCasualPayeeAccount(ctx context.Context, workerNo string, in
 	}
 	var out PayeeAccount
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
-		who, _, err := casualPayee(ctx, tx, workerNo)
+		who, site, err := casualPayee(ctx, tx, workerNo)
 		if err != nil {
+			return err
+		}
+		if err := scope.allows(who.no, site); err != nil {
 			return err
 		}
 		id, err := s.insertPayee(ctx, tx, who, in, actorNo, nil, "")
@@ -474,18 +504,22 @@ func (s *Store) ReviewPayeeAccount(ctx context.Context, id uuid.UUID, actorNo st
 		if why := confirmerConflict(f.PayeeAccount, actorNo); why != "" {
 			return refuse("%s", why)
 		}
-		if err := s.reveal(&f); err != nil {
+		if err := s.withHolders(ctx, tx, &f); err != nil {
 			return err
 		}
 		out = f
-		return payeeEvent(ctx, tx, id, "reviewed", actorNo, "")
+		note := ""
+		if f.SharedNumber {
+			note = "number also held by someone else"
+		}
+		return payeeEvent(ctx, tx, id, "reviewed", actorNo, note)
 	})
 	return out, err
 }
 
 // decideLocked confirms or turns down details already locked and checked: the
 // writes and the history, without telling anybody.
-func decideLocked(ctx context.Context, tx pgx.Tx, f PayeeAccountFull, approve bool, note, actorNo string) error {
+func decideLocked(ctx context.Context, tx pgx.Tx, f PayeeAccountFull, approve bool, note, sharedReason, actorNo string) error {
 	id := f.ID
 	action := "rejected"
 	if approve {
@@ -497,9 +531,14 @@ func decideLocked(ctx context.Context, tx pgx.Tx, f PayeeAccountFull, approve bo
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE erp_staff_payee_accounts SET status = 'confirmed', decided_by_employee_no = $2,
-			decided_at = NOW(), confirmed_at = NOW(), decision_note = $3, seq = nextval('erp_staff_payee_feed_seq') WHERE id = $1`,
-			id, actorNo, note); err != nil {
+			decided_at = NOW(), confirmed_at = NOW(), decision_note = $3, shared_reason = $4, seq = nextval('erp_staff_payee_feed_seq') WHERE id = $1`,
+			id, actorNo, note, sharedReason); err != nil {
 			return err
+		}
+		if sharedReason != "" {
+			if err := payeeEvent(ctx, tx, id, "confirmed_shared_number", actorNo, sharedReason); err != nil {
+				return err
+			}
 		}
 	} else if _, err := tx.Exec(ctx, `UPDATE erp_staff_payee_accounts SET status = 'rejected', decided_by_employee_no = $2,
 		decided_at = NOW(), decision_note = $3 WHERE id = $1`, id, actorNo, note); err != nil {
@@ -511,8 +550,8 @@ func decideLocked(ctx context.Context, tx pgx.Tx, f PayeeAccountFull, approve bo
 // DecidePayeeAccount confirms or turns down details. Confirming makes them the
 // person's details from now on (the confirmed set they replace is kept as
 // superseded) and gives them the number Finance reads by.
-func (s *Store) DecidePayeeAccount(ctx context.Context, id uuid.UUID, approve bool, note, actorNo string) (PayeeAccount, error) {
-	note = strings.TrimSpace(note)
+func (s *Store) DecidePayeeAccount(ctx context.Context, id uuid.UUID, approve bool, note, sharedReason, actorNo string) (PayeeAccount, error) {
+	note, sharedReason = strings.TrimSpace(note), strings.TrimSpace(sharedReason)
 	if strings.TrimSpace(actorNo) == "" {
 		return PayeeAccount{}, ErrForbidden
 	}
@@ -536,7 +575,19 @@ func (s *Store) DecidePayeeAccount(ctx context.Context, id uuid.UUID, approve bo
 		if why := confirmerConflict(f.PayeeAccount, actorNo); why != "" {
 			return refuse("%s", why)
 		}
-		if err := decideLocked(ctx, tx, f, approve, note, actorNo); err != nil {
+		reason := ""
+		if approve {
+			if err := s.withHolders(ctx, tx, &f); err != nil {
+				return err
+			}
+			if f.SharedNumber {
+				if sharedReason == "" {
+					return refuse("%s; say why that is right in sharedReason, or send these details back", sharedNote(f.SharedWith))
+				}
+				reason = sharedReason
+			}
+		}
+		if err := decideLocked(ctx, tx, f, approve, note, reason, actorNo); err != nil {
 			return err
 		}
 		if p, err := findStaffer(ctx, tx, f.EnteredBy); err == nil {
@@ -556,11 +607,14 @@ func (s *Store) DecidePayeeAccount(ctx context.Context, id uuid.UUID, approve bo
 }
 
 // WithdrawPayeeAccount takes back details still waiting to be confirmed.
-func (s *Store) WithdrawPayeeAccount(ctx context.Context, id uuid.UUID, actorNo string) (PayeeAccount, error) {
+func (s *Store) WithdrawPayeeAccount(ctx context.Context, id uuid.UUID, actorNo string, scope PayeeScope) (PayeeAccount, error) {
 	var out PayeeAccount
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		f, err := s.payeeForUpdate(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := s.scopeOfAccount(ctx, tx, f.PayeeAccount, scope); err != nil {
 			return err
 		}
 		if f.Status != "pending" {

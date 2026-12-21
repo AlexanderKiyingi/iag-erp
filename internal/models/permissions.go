@@ -39,6 +39,7 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{"erp.change_hr_records", "Create or update extended HR module records"},
 		{"erp.view_payee_accounts", "View staff payment details (account numbers are masked)"},
 		{"erp.change_payee_accounts", "Enter, withdraw or retire staff bank and mobile-money details"},
+		{"erp.change_payee_accounts_site", "Enter and withdraw casual workers' payment details, and submit lists, only for the sites assigned to you"},
 		{"erp.confirm_payee_accounts", "Confirm staff payment details entered by someone else, and see the whole number to check it"},
 		{"erp.view_production_order", "View ERP production orders"},
 		{"erp.change_production_order", "Create or update production orders"},

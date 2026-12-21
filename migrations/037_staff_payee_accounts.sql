@@ -20,6 +20,15 @@
 -- submission for a site, many entries, confirmed in one action by somebody
 -- who is neither the submitter nor a payee in it.
 --
+-- A number that two people hold is allowed but flagged (decision 2026-12-22):
+-- the confirmer is shown who else holds it and may confirm only with a reason
+-- (shared_reason, also written to the events). Shared numbers are found by the
+-- keyed fingerprint, never by opening anything.
+--
+-- A site supervisor (erp.change_payee_accounts_site) may enter details only for
+-- casual workers at the sites assigned to them here. Central HR (erp.change_payee_accounts)
+-- is unscoped and is the one who assigns sites. Every change is kept.
+--
 -- Safe to run twice. Nothing is sent until STAFF_PAYEE_SYNC_ENABLED is on.
 
 CREATE SEQUENCE IF NOT EXISTS erp_staff_payee_feed_seq;
@@ -120,3 +129,29 @@ CREATE TABLE IF NOT EXISTS erp_staff_payee_events (
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS erp_staff_payee_events_account_idx ON erp_staff_payee_events (account_id, created_at);
+
+-- A number held by two people: why the confirmer said that is right.
+ALTER TABLE erp_staff_payee_accounts ADD COLUMN IF NOT EXISTS shared_reason TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS erp_staff_payee_hash_idx ON erp_staff_payee_accounts (account_hash)
+    WHERE account_hash <> '' AND status IN ('pending', 'confirmed');
+
+-- Which sites a person may enter casual workers' payment details for. The
+-- person is the staff number the service already knows them by (the one written
+-- as entered_by_employee_no); a site is the casual worker's site text.
+CREATE TABLE IF NOT EXISTS erp_staff_payee_sites (
+    employee_no          TEXT NOT NULL,
+    site                 TEXT NOT NULL CHECK (site <> ''),
+    assigned_by_employee_no TEXT NOT NULL DEFAULT '',
+    assigned_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS erp_staff_payee_sites_one ON erp_staff_payee_sites (employee_no, LOWER(site));
+
+CREATE TABLE IF NOT EXISTS erp_staff_payee_site_events (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    employee_no       TEXT NOT NULL,
+    action            TEXT NOT NULL CHECK (action IN ('added', 'removed')),
+    site              TEXT NOT NULL,
+    actor_employee_no TEXT NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS erp_staff_payee_site_events_idx ON erp_staff_payee_site_events (employee_no, created_at);
