@@ -15,7 +15,7 @@ import (
 // daily rate and posted to finance as an accrued-leave liability.
 //
 // The rules live outside this file. The work week is deployment configuration
-// (it differs by site), and holidays are ordinary rows in erp_setup_items that
+// (it differs by site), and holidays are rows in erp_holidays that
 // an HR officer maintains. What this file owns is the counting.
 
 // WorkWeek is the set of weekdays on which work is expected.
@@ -71,16 +71,17 @@ func (s *Store) workingWeek() WorkWeek {
 
 // Holidays returns the non-working dates in [from, to], keyed by yyyy-mm-dd.
 //
-// Only active holiday setup items count: an HR officer marking a holiday
-// inactive is how a gazetted date that moved gets withdrawn without deleting
-// the record of it having been published.
+// Only active holidays count: an HR officer marking a holiday inactive is how
+// a gazetted date that moved gets withdrawn without deleting the record of it
+// having been published. erp_holidays is the calendar the HR app edits
+// (migration 032); the old erp_setup_items holiday rows are no longer read.
 func (s *Store) Holidays(ctx context.Context, from, to time.Time) (map[string]string, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT effective_date, name
-		FROM erp_setup_items
-		WHERE item_type = 'holiday' AND status = 'active'
-		  AND effective_date IS NOT NULL
-		  AND effective_date BETWEEN $1::date AND $2::date`, from, to)
+		SELECT on_date, name
+		FROM erp_holidays
+		WHERE status = 'active'
+		  AND on_date BETWEEN $1::date AND $2::date
+		ORDER BY on_date, name`, from, to)
 	if err != nil {
 		return nil, err
 	}

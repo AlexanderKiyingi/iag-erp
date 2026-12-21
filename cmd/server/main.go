@@ -76,6 +76,7 @@ func main() {
 	// Leave is charged in working days, so the work week decides what a leave
 	// request costs and what the resulting liability is worth.
 	st.SetWorkWeek(store.ParseWorkWeek(cfg.HRWorkWeek))
+	st.SetHRDepartment(cfg.HRBirthdayDepartmentCode)
 	st.SetLeaveCheckBasis(cfg.HRLeaveCheckBasis)
 	auditStore := auditlog.NewStore(pool)
 	outboxStore := outbox.NewStore(pool)
@@ -134,6 +135,16 @@ func main() {
 		}
 		if err := st.SendDueReports(ctx, api.Notify, cfg.HRAppURL); err != nil {
 			log.Printf("sending scheduled reports: %v", err)
+		}
+		// Sends nothing until HR switches celebrations on, nor before the
+		// hour HR chose; each message goes once.
+		// From October, next year's holidays are filled from this year's if
+		// nobody has entered any, so the calendar never runs out.
+		if _, err := st.EnsureHolidaysAhead(ctx, time.Now()); err != nil {
+			log.Printf("filling next year's holidays: %v", err)
+		}
+		if _, err := st.SendCelebrations(ctx, api.Notify, time.Now(), false); err != nil {
+			log.Printf("sending celebration messages: %v", err)
 		}
 	})
 	router := handlers.NewRouter(handlers.RouterDeps{

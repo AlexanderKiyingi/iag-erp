@@ -189,6 +189,15 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// Staff requests: trips, claims, advances, loans and letters. No permission
 		// of their own: everybody asks, a manager decides without any HR grant, and
 		// the store works out who may read, decide and pay each one.
+		v1.GET("/holidays", api.ListHolidays)
+		v1.POST("/holidays", appmw.RequirePermission("erp.change_hr_records"), api.CreateHoliday)
+		v1.POST("/holidays/copy-year", appmw.RequirePermission("erp.change_hr_records"), api.CopyHolidays)
+		v1.PATCH("/holidays/:id", appmw.RequirePermission("erp.change_hr_records"), api.UpdateHoliday)
+		v1.DELETE("/holidays/:id", appmw.RequirePermission("erp.change_hr_records"), api.DeactivateHoliday)
+		v1.GET("/celebrations/settings", appmw.RequirePermission("erp.change_hr_records"), api.GetCelebrationSettings)
+		v1.PATCH("/celebrations/settings", appmw.RequirePermission("erp.change_hr_records"), api.SaveCelebrationSettings)
+		v1.POST("/celebrations/send-now", appmw.RequirePermission("erp.change_hr_records"), api.SendCelebrationsNow)
+		v1.GET("/celebrations/sent", appmw.RequirePermission("erp.change_hr_records"), api.ListCelebrationsSent)
 		v1.GET("/hr-settings", api.GetHRSettings)
 		v1.PATCH("/hr-settings", appmw.RequirePermission("erp.change_hr_records"), api.SaveHRSettings)
 		v1.GET("/hr-settings/changes", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ListSettingChanges)

@@ -123,6 +123,11 @@ func (s *Store) CreateSetupItem(ctx context.Context, in UpsertSetupInput) (*Setu
 	if strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.ItemType) == "" {
 		return nil, ErrBadInput
 	}
+	if strings.EqualFold(strings.TrimSpace(in.ItemType), "holiday") {
+		// The calendar is erp_holidays (migration 032): a holiday here would
+		// show nowhere and change nothing.
+		return nil, refuse("Add holidays on the Holidays page")
+	}
 	var eff *time.Time
 	if in.EffectiveDate != "" {
 		if t, err := time.Parse("2006-01-02", in.EffectiveDate); err == nil {
@@ -172,6 +177,9 @@ func (s *Store) UpdateSetupItem(ctx context.Context, id uuid.UUID, in UpsertSetu
 	itemType := in.ItemType
 	if itemType == "" {
 		itemType = existing.ItemType
+	}
+	if strings.EqualFold(strings.TrimSpace(in.ItemType), "holiday") && existing.ItemType != "holiday" {
+		return nil, refuse("Add holidays on the Holidays page")
 	}
 	code := in.Code
 	if code == "" {

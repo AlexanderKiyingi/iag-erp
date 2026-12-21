@@ -453,19 +453,6 @@ func (a *API) ReconcileLeaveStatuses(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"reconciled": n})
 }
 
-func (a *API) RunBirthdayReminders(c *gin.Context) {
-	if a.Notify == nil || !a.Notify.Enabled() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "notifications not configured (KAFKA_BROKERS)"})
-		return
-	}
-	result, err := a.Store.SendBirthdayReminders(c.Request.Context(), a.Notify, a.Cfg)
-	if err != nil {
-		writeStoreError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, result)
-}
-
 // OperatorRoster is the production-facing view of the roster: employees
 // with an operator_ref, the fields iag-production projects into its
 // operator registry, and nothing personal. Open to allow-listed service

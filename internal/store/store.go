@@ -42,7 +42,12 @@ type Store struct {
 	rosterChanged   func()
 	workWeek        WorkWeek
 	leaveCheckBasis string
+	hrDepartment    string
 }
+
+// SetHRDepartment names the department whose people are HR, for the notes
+// celebrations send HR. Empty is "HR".
+func (s *Store) SetHRDepartment(code string) { s.hrDepartment = code }
 
 // SetLeaveCheckBasis selects which balance a new leave request is checked
 // against: the year's entitlement, or what has accrued by the request date.

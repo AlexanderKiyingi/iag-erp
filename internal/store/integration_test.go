@@ -275,7 +275,7 @@ func TestLeaveIsChargedInWorkingDays(t *testing.T) {
 }
 
 // A public holiday inside the range is not leave either. This also proves the
-// 'holiday' setup-item type is actually read, which it was not before.
+// holiday calendar HR edits (erp_holidays) is the one the count reads.
 func TestPublicHolidayIsNotChargedAsLeave(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -283,13 +283,11 @@ func TestPublicHolidayIsNotChargedAsLeave(t *testing.T) {
 
 	// A Wednesday in the middle of the week under test.
 	holiday := "2026-09-23"
-	if _, err := f.store.CreateSetupItem(ctx, UpsertSetupInput{
-		ItemType:      "holiday",
-		Name:          "Regression test holiday",
-		Code:          f.prefix + "-HOL",
-		EffectiveDate: holiday,
+	if _, err := f.store.SaveHoliday(ctx, nil, HolidayInput{
+		Name: "Regression test holiday " + f.prefix,
+		Date: holiday,
 	}); err != nil {
-		t.Fatalf("create holiday setup item: %v", err)
+		t.Fatalf("create holiday: %v", err)
 	}
 
 	// Monday 21st to Friday 25th: five working days, one of them the holiday.
