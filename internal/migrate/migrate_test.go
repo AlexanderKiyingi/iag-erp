@@ -206,7 +206,7 @@ func seededPAYEBands(t *testing.T, file string) [][5]float64 {
 
 // Every seeded scale: the 2023 one and the one in force from 1 July 2026.
 func TestSeededPAYEBandsAreContinuous(t *testing.T) {
-	for _, file := range []string{"010_payroll.sql", "030_paye_bands_2026.sql"} {
+	for _, file := range []string{"010_payroll.sql", "033_paye_bands_2026.sql"} {
 		t.Run(file, func(t *testing.T) { checkPAYEScale(t, seededPAYEBands(t, file)) })
 	}
 }
