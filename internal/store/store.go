@@ -43,6 +43,8 @@ type Store struct {
 	workWeek        WorkWeek
 	leaveCheckBasis string
 	hrDepartment    string
+	// staffPaymentsInFinance: Finance pays staff money, not HR's Pay desk.
+	staffPaymentsInFinance bool
 }
 
 // SetHRDepartment names the department whose people are HR, for the notes

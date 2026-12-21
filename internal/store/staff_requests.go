@@ -145,7 +145,7 @@ func (r *StaffRequest) decidableBy(d Desk) bool {
 const requestSelect = `SELECT r.id, r.request_no, r.kind, e.employee_no, TRIM(e.first_name || ' ' || e.last_name),
 	r.title, r.note, r.starts_on::text, r.ends_on::text, r.amount, r.taxable, r.details, r.stage,
 	CASE r.stage WHEN 'manager' THEN COALESCE(TRIM(m.first_name || ' ' || m.last_name), '') ELSE '' END,
-	COALESCE(m.employee_no, ''), COALESCE(v.voucher_no, ''), COALESCE(r.paid_on::text, ''),
+	COALESCE(m.employee_no, ''), COALESCE(v.voucher_no, NULLIF(r.finance_payment_no, ''), ''), COALESCE(r.paid_on::text, ''),
 	r.receipt_id, r.accounts, r.created_at, r.updated_at,
 	(SELECT COALESCE(json_agg(json_build_object('employee_no', le.employee_no, 'casual_id', l.casual_id,
 	        'name', COALESCE(TRIM(le.first_name || ' ' || le.last_name), cw.name), 'quantity', l.quantity, 'amount', l.amount)
@@ -789,6 +789,11 @@ func (s *Store) requestMoved(ctx context.Context, tx pgx.Tx, id uuid.UUID, actio
 	if _, err := tx.Exec(ctx, `UPDATE erp_staff_requests SET stage = $2, updated_at = NOW() WHERE id = $1`, id, to); err != nil {
 		return err
 	}
+	if s.staffPaymentsInFinance {
+		if err := s.handOver(ctx, tx, id, action, to); err != nil {
+			return err
+		}
+	}
 	var ref, kind, name string
 	var owner uuid.UUID
 	var manager *uuid.UUID
@@ -806,7 +811,7 @@ func (s *Store) requestMoved(ctx context.Context, tx pgx.Tx, id uuid.UUID, actio
 		return notice(ctx, tx, manager, name+" is waiting for your decision on "+ref, link)
 	}
 	say := map[string]string{
-		stageApproved: " was approved", stageToPay: " was approved and is ready to pay", stagePaid: " has been paid",
+		stageApproved: " was approved", stageToPay: s.readyToPayNote(), stagePaid: " has been paid",
 		stageDeclined: " was declined: " + note, stageClosed: " is closed",
 	}[to]
 	if action == "accounts_returned" {
@@ -816,6 +821,14 @@ func (s *Store) requestMoved(ctx context.Context, tx pgx.Tx, id uuid.UUID, actio
 		return nil
 	}
 	return notice(ctx, tx, &owner, ref+say, link)
+}
+
+// readyToPayNote is what the person hears when every desk has approved.
+func (s *Store) readyToPayNote() string {
+	if s.staffPaymentsInFinance {
+		return " was approved and has gone to Finance to pay"
+	}
+	return " was approved and is ready to pay"
 }
 
 // DecideStaffRequest approves or declines at the desk the request is at. For a
@@ -927,6 +940,9 @@ var payMethods = []string{"mobile_money", "bank_transfer", "petty_cash"}
 func (s *Store) PayStaffRequests(ctx context.Context, ids []uuid.UUID, method string, d Desk) (json.RawMessage, error) {
 	if !d.Finance || d.EmployeeNo == "" {
 		return nil, ErrForbidden
+	}
+	if s.staffPaymentsInFinance {
+		return nil, errPaidInFinance()
 	}
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 	ids = slices.Compact(ids)

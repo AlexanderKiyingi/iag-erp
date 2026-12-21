@@ -227,6 +227,19 @@ func RequireServiceOrPermission(code string) gin.HandlerFunc {
 	}
 }
 
+// RequireServiceClient admits only one service, signed in with its own
+// client_credentials token: the routes that hand Finance staff money to pay
+// and take back what it paid are Finance's alone, people included.
+func RequireServiceClient(clientID string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if claims, ok := PlatformClaims(c); ok && claims != nil && claims.IsService() && clientID != "" && claims.ClientID == clientID {
+			c.Next()
+			return
+		}
+		apierr.Write(c, http.StatusForbidden, apierr.CodeForbidden, "only "+clientID+" may call this")
+	}
+}
+
 func serviceCallerAllowed(clientID string) bool {
 	allow := serviceCallerAllowList()
 	if len(allow) == 0 {

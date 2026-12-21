@@ -265,32 +265,38 @@ func (s *Store) ApproveWaitingCasualDays(ctx context.Context, actor string, sc C
 	if actor == "" {
 		return out, ErrForbidden
 	}
-	rows, err := s.pool.Query(ctx, `UPDATE erp_casual_days x SET approved_at = NOW(), approved_by_employee_no = $1
-		FROM erp_casual_workers c LEFT JOIN erp_departments d ON d.id = c.department_id
-		WHERE c.id = x.casual_id AND x.approved_at IS NULL AND x.voucher_id IS NULL AND x.work_date <= $2
-		  AND x.recorded_by_employee_no <> $1 AND ($3 OR d.code = ANY($4))
-		RETURNING x.work_date`, actor, todayHR(), sc.All, sc.args()[2])
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE erp_casual_days x SET approved_at = NOW(), approved_by_employee_no = $1
+			FROM erp_casual_workers c LEFT JOIN erp_departments d ON d.id = c.department_id
+			WHERE c.id = x.casual_id AND x.approved_at IS NULL AND x.voucher_id IS NULL AND x.work_date <= $2
+			  AND x.recorded_by_employee_no <> $1 AND ($3 OR d.code = ANY($4))
+			RETURNING x.work_date`, actor, todayHR(), sc.All, sc.args()[2])
+		if err != nil {
+			return err
+		}
+		days, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+		if err != nil {
+			return err
+		}
+		seen := map[string]bool{}
+		for _, d := range days {
+			out.Days++
+			if k := d.Format(dayLayout); !seen[k] {
+				seen[k] = true
+				out.Dates = append(out.Dates, k)
+			}
+		}
+		if out.Days == 0 {
+			return refuse("there is nothing to approve: somebody other than who recorded a day has to approve it")
+		}
+		// Approved wages go to Finance to pay, in the same step.
+		if s.staffPaymentsInFinance {
+			return handOverCasualDays(ctx, tx, nil)
+		}
+		return nil
+	})
 	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
-	seen := map[string]bool{}
-	for rows.Next() {
-		var d time.Time
-		if err := rows.Scan(&d); err != nil {
-			return out, err
-		}
-		out.Days++
-		if k := d.Format(dayLayout); !seen[k] {
-			seen[k] = true
-			out.Dates = append(out.Dates, k)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return out, err
-	}
-	if out.Days == 0 {
-		return out, refuse("there is nothing to approve: somebody other than who recorded a day has to approve it")
+		return ApprovedDays{Dates: []string{}}, err
 	}
 	return out, nil
 }

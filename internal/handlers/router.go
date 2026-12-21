@@ -238,6 +238,14 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/casual-wages", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll"), api.CasualWages)
 		v1.POST("/casual-wages/pay", appmw.RequirePermission("erp.post_payroll"), api.PayCasualWages)
 
+		// Staff money paid by Finance (decision 2026-12-21): Finance reads what
+		// HR handed it and says what it paid, with its own sign-in only.
+		finance := appmw.RequireServiceClient(api.Cfg.FinanceClientID)
+		v1.GET("/staff-payments/mode", api.StaffPaymentsMode)
+		v1.GET("/finance/staff-payables", finance, api.FinancePayables)
+		v1.POST("/finance/staff-payables/paid", finance, api.RecordFinancePayment)
+		v1.GET("/finance/hr-vouchers", finance, api.PastVouchers)
+
 		// Contracts and leaving.
 		v1.GET("/exits", appmw.RequirePermission("erp.view_employee"), api.ListExits)
 		v1.POST("/employees/:employee_no/employment", appmw.RequirePermission("erp.change_employee"), api.ChangeEmployment)

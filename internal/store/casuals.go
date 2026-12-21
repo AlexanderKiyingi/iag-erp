@@ -260,14 +260,23 @@ func (s *Store) ApproveCasualDay(ctx context.Context, date, actor string, sc Cas
 	if actor == "" {
 		return ErrForbidden
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE erp_casual_days x SET approved_at = NOW(), approved_by_employee_no = $2
-		FROM erp_casual_workers c LEFT JOIN erp_departments d ON d.id = c.department_id
-		WHERE c.id = x.casual_id AND x.work_date = $1 AND x.approved_at IS NULL AND x.recorded_by_employee_no <> $2
-		  AND ($3 OR d.code = ANY($4))`, day, actor, sc.All, sc.args()[2])
-	if err == nil && tag.RowsAffected() == 0 {
-		return refuse("there is nothing to approve: somebody other than who recorded the day has to approve it")
-	}
-	return err
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE erp_casual_days x SET approved_at = NOW(), approved_by_employee_no = $2
+			FROM erp_casual_workers c LEFT JOIN erp_departments d ON d.id = c.department_id
+			WHERE c.id = x.casual_id AND x.work_date = $1 AND x.approved_at IS NULL AND x.recorded_by_employee_no <> $2
+			  AND ($3 OR d.code = ANY($4))`, day, actor, sc.All, sc.args()[2])
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return refuse("there is nothing to approve: somebody other than who recorded the day has to approve it")
+		}
+		// Approved wages go to Finance to pay, in the same step.
+		if s.staffPaymentsInFinance {
+			return handOverCasualDays(ctx, tx, &day)
+		}
+		return nil
+	})
 }
 
 func (s *Store) ReopenCasualDay(ctx context.Context, id uuid.UUID, date string) error {
@@ -275,10 +284,12 @@ func (s *Store) ReopenCasualDay(ctx context.Context, id uuid.UUID, date string) 
 	if err != nil {
 		return err
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE erp_casual_days SET approved_at = NULL, approved_by_employee_no = ''
-		WHERE casual_id = $1 AND work_date = $2 AND voucher_id IS NULL`, id, day)
+	// A day handed to Finance is Finance's to pay: it is no longer reopened here.
+	tag, err := s.pool.Exec(ctx, `UPDATE erp_casual_days x SET approved_at = NULL, approved_by_employee_no = ''
+		WHERE x.casual_id = $1 AND x.work_date = $2 AND x.voucher_id IS NULL AND x.finance_payment_no = ''
+		  AND NOT EXISTS (SELECT 1 FROM erp_finance_payables p WHERE p.casual_id = x.casual_id AND p.work_date = x.work_date)`, id, day)
 	if err == nil && tag.RowsAffected() == 0 {
-		return refuse("that day has been paid")
+		return refuse("that day has been paid, or has gone to Finance to pay")
 	}
 	return err
 }
@@ -294,7 +305,7 @@ func (s *Store) CasualWages(ctx context.Context, upTo string, sc CasualScope) (j
 		SELECT c.id, c.worker_no, c.name, c.job, c.site, COUNT(*)::int AS days, SUM(x.units) AS units, c.unit,
 		       CASE WHEN $2 THEN SUM(x.amount) END AS amount, MIN(x.work_date) AS first_day, MAX(x.work_date) AS last_day
 		FROM erp_casual_days x JOIN erp_casual_workers c ON c.id = x.casual_id LEFT JOIN erp_departments d ON d.id = c.department_id
-		WHERE x.approved_at IS NOT NULL AND x.voucher_id IS NULL AND x.work_date <= $1 AND ($3 OR d.code = ANY($4))
+		WHERE x.approved_at IS NOT NULL AND x.voucher_id IS NULL AND x.finance_payment_no = '' AND x.work_date <= $1 AND ($3 OR d.code = ANY($4))
 		GROUP BY c.id ORDER BY c.name`, day, sc.Pay, sc.All, sc.args()[2])
 }
 
@@ -305,6 +316,9 @@ func (s *Store) PayCasualWages(ctx context.Context, upTo, method string, d Desk)
 	}
 	if !d.Finance || d.EmployeeNo == "" {
 		return nil, ErrForbidden
+	}
+	if s.staffPaymentsInFinance {
+		return nil, errPaidInFinance()
 	}
 	var voucher uuid.UUID
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
