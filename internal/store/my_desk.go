@@ -76,20 +76,22 @@ func (s *Store) UpdateMyDetails(ctx context.Context, employeeNo string, in map[s
 
 // RaiseGrievance files a grievance where HR's Grievances list reads them. It
 // goes to HR and not to the person's manager.
-func (s *Store) RaiseGrievance(ctx context.Context, employeeNo, category, text string) error {
-	_, err := s.recordGrievance(ctx, employeeNo, category, text, "")
+func (s *Store) RaiseGrievance(ctx context.Context, employeeNo, category, title, text string) error {
+	_, err := s.recordGrievance(ctx, employeeNo, category, title, text, "")
 	return err
 }
 
 // RecordGrievance is HR writing down a grievance somebody raised in person or
 // on paper; it carries who wrote it down.
-func (s *Store) RecordGrievance(ctx context.Context, employeeNo, category, text, recordedBy string) (string, error) {
-	return s.recordGrievance(ctx, employeeNo, category, text, recordedBy)
+func (s *Store) RecordGrievance(ctx context.Context, employeeNo, category, title, text, recordedBy string) (string, error) {
+	return s.recordGrievance(ctx, employeeNo, category, title, text, recordedBy)
 }
 
-func (s *Store) recordGrievance(ctx context.Context, employeeNo, category, text, recordedBy string) (string, error) {
+// A grievance's title is optional, a short line HR's list can show.
+func (s *Store) recordGrievance(ctx context.Context, employeeNo, category, title, text, recordedBy string) (string, error) {
 	text = strings.TrimSpace(text)
-	if text == "" || len(text) > 20000 ||
+	title = strings.Join(strings.Fields(title), " ")
+	if text == "" || len(text) > 20000 || len([]rune(title)) > 80 ||
 		!oneOf(category, "Pay", "Working conditions", "Harassment", "Discrimination", "Management", "Other") {
 		return "", ErrBadInput
 	}
@@ -107,6 +109,9 @@ func (s *Store) recordGrievance(ctx context.Context, employeeNo, category, text,
 		if recordedBy != "" {
 			row["recordedBy"] = recordedBy
 		}
+		if title != "" {
+			row["title"] = title
+		}
 		data, err := json.Marshal(row)
 		if err != nil {
 			return err
@@ -118,7 +123,7 @@ func (s *Store) recordGrievance(ctx context.Context, employeeNo, category, text,
 }
 
 func (s *Store) MyGrievances(ctx context.Context, employeeNo string) (json.RawMessage, error) {
-	return jsonRows(ctx, s.pool, `SELECT data->>'reference' AS reference, data->>'category' AS category, data->>'raisedOn' AS raised_on,
+	return jsonRows(ctx, s.pool, `SELECT data->>'reference' AS reference, COALESCE(data->>'title', '') AS title, data->>'category' AS category, data->>'raisedOn' AS raised_on,
 		data->>'status' AS status, COALESCE(data->>'resolution', '') AS resolution FROM erp_hr_module_records
 		WHERE module = 'helpdesk' AND data->>'_entity' = 'grievances' AND data->>'employeeNo' = $1 ORDER BY created_at DESC`, employeeNo)
 }

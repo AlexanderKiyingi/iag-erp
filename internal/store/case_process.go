@@ -269,6 +269,8 @@ type DismissInput struct {
 	LastDay     string `json:"last_day"`
 	PayNotice   bool   `json:"pay_notice"`
 	DoNotRehire bool   `json:"do_not_rehire"`
+	// SuccessorNo takes over the person's reports if the approver names nobody.
+	SuccessorNo string `json:"successor_employee_no"`
 }
 
 // NoticePeriod is the least notice owed for the time somebody has worked here
@@ -317,13 +319,27 @@ func (s *Store) ProposeDismissal(ctx context.Context, caseID uuid.UUID, in Dismi
 		if day.Before(today) {
 			return refuse("the last day has passed")
 		}
+		in.SuccessorNo = strings.TrimSpace(in.SuccessorNo)
+		if in.SuccessorNo != "" {
+			if sameNo(in.SuccessorNo, no) {
+				return refuse("somebody else has to take over their reports")
+			}
+			next, err := findStaffer(ctx, tx, in.SuccessorNo)
+			if err != nil {
+				return err
+			}
+			if next.status == "terminated" {
+				return refuse("%s has left", next.name)
+			}
+			in.SuccessorNo = next.no
+		}
 		if !in.Summary && !in.PayNotice && p.hiredOn != nil {
 			if least := NoticePeriod(today, *p.hiredOn); day.Before(least) {
 				return refuse("their notice runs to %s; choose a later last day, or pay the notice", dayText(least))
 			}
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO erp_dismissals (case_id, summary, ground, last_day, pay_notice, do_not_rehire, proposed_by_employee_no)
-			VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`, caseID, in.Summary, in.Ground, day, in.PayNotice && !in.Summary, in.DoNotRehire, actor)
+		tag, err := tx.Exec(ctx, `INSERT INTO erp_dismissals (case_id, summary, ground, last_day, pay_notice, do_not_rehire, proposed_by_employee_no, successor_employee_no)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`, caseID, in.Summary, in.Ground, day, in.PayNotice && !in.Summary, in.DoNotRehire, actor, in.SuccessorNo)
 		if err == nil && tag.RowsAffected() == 0 {
 			return refuse("this dismissal has already been proposed")
 		}
@@ -344,13 +360,13 @@ func (s *Store) DecideDismissal(ctx context.Context, id uuid.UUID, approve bool,
 		return refuse("say what is missing")
 	}
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		var no, proposedBy string
+		var no, proposedBy, proposedSuccessor string
 		var summary, payNotice, noRehire bool
 		var lastDay time.Time
 		var hired *time.Time
-		err := tx.QueryRow(ctx, `SELECT e.employee_no, ds.proposed_by_employee_no, ds.summary, ds.pay_notice, ds.do_not_rehire, ds.last_day, e.hire_date
+		err := tx.QueryRow(ctx, `SELECT e.employee_no, ds.proposed_by_employee_no, ds.summary, ds.pay_notice, ds.do_not_rehire, ds.last_day, e.hire_date, ds.successor_employee_no
 			FROM erp_dismissals ds JOIN erp_disciplinary_cases dc ON dc.id = ds.case_id JOIN erp_employees e ON e.id = dc.employee_id
-			WHERE ds.id = $1 AND ds.status = 'proposed' FOR UPDATE OF ds`, id).Scan(&no, &proposedBy, &summary, &payNotice, &noRehire, &lastDay, &hired)
+			WHERE ds.id = $1 AND ds.status = 'proposed' FOR UPDATE OF ds`, id).Scan(&no, &proposedBy, &summary, &payNotice, &noRehire, &lastDay, &hired, &proposedSuccessor)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return refuse("this dismissal is not waiting for a decision")
 		}
@@ -384,6 +400,9 @@ func (s *Store) DecideDismissal(ctx context.Context, id uuid.UUID, approve bool,
 		if !approve {
 			return nil
 		}
+		if strings.TrimSpace(successor) == "" {
+			successor = proposedSuccessor
+		}
 		return s.planExit(ctx, tx, no, ExitInput{LastDay: lastDay.Format(dayLayout), Reason: "Dismissal", PayNotice: payNotice, DoNotRehire: noRehire, SuccessorNo: successor}, actor)
 	})
 	if err != nil {
@@ -396,8 +415,10 @@ func (s *Store) ListDismissals(ctx context.Context, viewerNo string) (json.RawMe
 	return jsonRows(ctx, s.pool, `
 		SELECT ds.id, ds.case_id, dc.case_no, e.employee_no, TRIM(e.first_name || ' ' || e.last_name) AS name, ds.summary, ds.ground,
 		       ds.last_day, ds.pay_notice, ds.do_not_rehire, ds.status, ds.decision_note, ds.decided_on, ds.created_at,
-		       COALESCE(TRIM(pb.first_name || ' ' || pb.last_name), '') AS proposed_by, ds.proposed_by_employee_no = $1 AS proposed_by_me
+		       COALESCE(TRIM(pb.first_name || ' ' || pb.last_name), '') AS proposed_by, ds.proposed_by_employee_no = $1 AS proposed_by_me,
+		       ds.successor_employee_no, COALESCE(TRIM(sx.first_name || ' ' || sx.last_name), '') AS successor
 		FROM erp_dismissals ds JOIN erp_disciplinary_cases dc ON dc.id = ds.case_id JOIN erp_employees e ON e.id = dc.employee_id
 		LEFT JOIN erp_employees pb ON pb.employee_no = ds.proposed_by_employee_no
+		LEFT JOIN erp_employees sx ON sx.employee_no = NULLIF(ds.successor_employee_no, '')
 		WHERE e.employee_no <> $1 ORDER BY ds.created_at DESC`, viewerNo)
 }

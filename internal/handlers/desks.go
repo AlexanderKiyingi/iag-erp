@@ -98,18 +98,70 @@ func decodeFile(c *gin.Context, f *store.FileInput) bool {
 // Settings and requests
 // ---------------------------------------------------------------------------
 
+// GetHRSettings is the settings in force and the changes waiting to be confirmed.
 func (a *API) GetHRSettings(c *gin.Context) {
-	item, err := a.Store.HRSettings(c.Request.Context())
+	no, err := a.signerEmployeeNo(c)
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	item, err := a.Store.SettingsWithPending(c.Request.Context(), no)
 	answer(c, item, err)
 }
 
+// SaveHRSettings saves at once what HR may change alone; a change to the
+// approval limits or the money rates waits for the director or Finance.
 func (a *API) SaveHRSettings(c *gin.Context) {
 	var body store.HRSettings
 	if !a.requireUnrestricted(c) || !bind(c, &body) {
 		return
 	}
-	item, err := a.Store.SaveHRSettings(c.Request.Context(), body)
-	answer(c, item, err)
+	if me, ok := a.requireSigner(c); ok {
+		item, err := a.Store.ProposeHRSettings(c.Request.Context(), body, me)
+		answer(c, item, err)
+	}
+}
+
+func (a *API) ListSettingChanges(c *gin.Context) {
+	no, err := a.signerEmployeeNo(c)
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	items, err := a.Store.ListSettingChanges(c.Request.Context(), no)
+	answer(c, gin.H{"items": items}, err)
+}
+
+func (a *API) ActOnSettingChange(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	switch c.Param("action") {
+	case "decide":
+		var body struct {
+			Approve *bool  `json:"approve" binding:"required"`
+			Note    string `json:"note"`
+		}
+		if !bind(c, &body) {
+			return
+		}
+		if d, ok := a.signedDesk(c); ok {
+			item, err := a.Store.DecideSettingChange(c.Request.Context(), id, *body.Approve, body.Note, d)
+			answer(c, item, err)
+		}
+	case "withdraw":
+		if !appmw.AllowsPermission(c, permHRDesk) || !a.requireUnrestricted(c) {
+			writeStoreError(c, store.ErrForbidden)
+			return
+		}
+		if me, ok := a.requireSigner(c); ok {
+			item, err := a.Store.WithdrawSettingChange(c.Request.Context(), id, me)
+			answer(c, item, err)
+		}
+	default:
+		writeStoreError(c, store.ErrNotFound)
+	}
 }
 
 func (a *API) ListStaffRequests(c *gin.Context) {
@@ -180,6 +232,15 @@ func (a *API) ActOnStaffRequest(c *gin.Context) {
 	case "recover":
 		item, err := a.Store.RecoverTrip(ctx, id, d)
 		answer(c, item, err)
+	case "reassign":
+		var body struct {
+			EmployeeNo string `json:"employee_no"`
+			Note       string `json:"note"`
+		}
+		if bind(c, &body) && a.requireUnrestricted(c) {
+			item, err := a.Store.ReassignStaffRequest(ctx, id, body.EmployeeNo, body.Note, d)
+			answer(c, item, err)
+		}
 	default:
 		writeStoreError(c, store.ErrNotFound)
 	}
@@ -281,9 +342,31 @@ func (a *API) ChangeRoster(c *gin.Context) {
 // Casual workers
 // ---------------------------------------------------------------------------
 
+// casualScope is what the caller sees of casual workers: rates only with the
+// pay grant or as Finance (who pays the wages), and only their own departments
+// when their HR access is limited.
+func (a *API) casualScope(c *gin.Context) (store.CasualScope, bool) {
+	sc, ok := a.requireScope(c)
+	if !ok {
+		return store.CasualScope{}, false
+	}
+	out := store.CasualScope{Pay: appmw.AllowsPermission(c, permPay) || appmw.AllowsPermission(c, permFinance), All: sc.Unrestricted}
+	if !out.All {
+		depts, err := a.Store.DepartmentsOf(c.Request.Context(), append([]string{sc.EmployeeNo}, sc.TeamNos...))
+		if err != nil {
+			writeStoreError(c, err)
+			return out, false
+		}
+		out.Departments = depts
+	}
+	return out, true
+}
+
 func (a *API) ListCasuals(c *gin.Context) {
-	items, err := a.Store.ListCasuals(c.Request.Context())
-	answerItems(c, items, err)
+	if sc, ok := a.casualScope(c); ok {
+		items, err := a.Store.ListCasuals(c.Request.Context(), sc)
+		answerItems(c, items, err)
+	}
 }
 
 func (a *API) SaveCasual(c *gin.Context) {
@@ -296,8 +379,11 @@ func (a *API) SaveCasual(c *gin.Context) {
 		id = &parsed
 	}
 	var body store.CasualInput
-	if a.requireUnrestricted(c) && bind(c, &body) {
-		item, err := a.Store.SaveCasual(c.Request.Context(), id, body)
+	if !a.requireUnrestricted(c) || !bind(c, &body) {
+		return
+	}
+	if sc, ok := a.casualScope(c); ok {
+		item, err := a.Store.SaveCasual(c.Request.Context(), id, body, sc)
 		answer(c, item, err)
 	}
 }
@@ -312,12 +398,19 @@ func (a *API) ActOnCasual(c *gin.Context) {
 		Reason     string `json:"reason"`
 		EmployeeNo string `json:"employee_no"`
 		Date       string `json:"date"`
+		Until      string `json:"until"`
 	}
 	if !bind(c, &body) {
 		return
 	}
 	var err error
 	switch c.Param("action") {
+	case "extend":
+		if me, ok := a.requireSigner(c); ok {
+			item, err := a.Store.ExtendCasual(c.Request.Context(), id, body.Until, body.Reason, me)
+			answer(c, item, err)
+		}
+		return
 	case "end":
 		err = a.Store.EndCasual(c.Request.Context(), id, body.LastDay, body.Reason)
 	case "convert":
@@ -331,7 +424,11 @@ func (a *API) ActOnCasual(c *gin.Context) {
 }
 
 func (a *API) CasualSheet(c *gin.Context) {
-	item, err := a.Store.CasualSheet(c.Request.Context(), c.Query("date"))
+	sc, ok := a.casualScope(c)
+	if !ok {
+		return
+	}
+	item, err := a.Store.CasualSheet(c.Request.Context(), c.Query("date"), sc)
 	answerItems(c, item, err)
 }
 
@@ -343,8 +440,12 @@ func (a *API) SaveCasualSheet(c *gin.Context) {
 	if !bind(c, &body) {
 		return
 	}
-	if no, ok := a.requireSigner(c); ok {
-		answer(c, nil, a.Store.SaveCasualSheet(c.Request.Context(), body.Date, body.Rows, no))
+	no, ok := a.requireSigner(c)
+	if !ok {
+		return
+	}
+	if sc, ok := a.casualScope(c); ok {
+		answer(c, nil, a.Store.SaveCasualSheet(c.Request.Context(), body.Date, body.Rows, no, sc))
 	}
 }
 
@@ -355,19 +456,27 @@ func (a *API) ApproveCasualSheet(c *gin.Context) {
 	if !bind(c, &body) {
 		return
 	}
-	if no, ok := a.requireSigner(c); ok {
-		answer(c, nil, a.Store.ApproveCasualDay(c.Request.Context(), body.Date, no))
+	no, ok := a.requireSigner(c)
+	if !ok {
+		return
+	}
+	if sc, ok := a.casualScope(c); ok {
+		answer(c, nil, a.Store.ApproveCasualDay(c.Request.Context(), body.Date, no, sc))
 	}
 }
 
 func (a *API) CasualWages(c *gin.Context) {
-	item, err := a.Store.CasualWages(c.Request.Context(), c.Query("up_to"))
-	answerItems(c, item, err)
+	if sc, ok := a.casualScope(c); ok {
+		item, err := a.Store.CasualWages(c.Request.Context(), c.Query("up_to"), sc)
+		answerItems(c, item, err)
+	}
 }
 
 func (a *API) CasualDays(c *gin.Context) {
-	item, err := a.Store.CasualDaysBetween(c.Request.Context(), c.Query("from"), c.Query("to"))
-	answerItems(c, item, err)
+	if sc, ok := a.casualScope(c); ok {
+		item, err := a.Store.CasualDaysBetween(c.Request.Context(), c.Query("from"), c.Query("to"), sc)
+		answerItems(c, item, err)
+	}
 }
 
 func (a *API) PayCasualWages(c *gin.Context) {
@@ -856,11 +965,12 @@ func (a *API) ReplyToMyCase(c *gin.Context) {
 func (a *API) RaiseGrievance(c *gin.Context) {
 	var body struct {
 		Category string `json:"category"`
+		Title    string `json:"title"`
 		Text     string `json:"text"`
 	}
 	if bind(c, &body) {
 		a.mine(c, func(no string) (any, error) {
-			return nil, a.Store.RaiseGrievance(c.Request.Context(), no, body.Category, body.Text)
+			return nil, a.Store.RaiseGrievance(c.Request.Context(), no, body.Category, body.Title, body.Text)
 		})
 	}
 }
@@ -877,13 +987,14 @@ func (a *API) RecordGrievance(c *gin.Context) {
 	var body struct {
 		EmployeeNo string `json:"employee_no"`
 		Category   string `json:"category"`
+		Title      string `json:"title"`
 		Text       string `json:"text"`
 	}
 	d, ok := a.signedDesk(c)
 	if !ok || !bind(c, &body) {
 		return
 	}
-	ref, err := a.Store.RecordGrievance(c.Request.Context(), body.EmployeeNo, body.Category, body.Text, d.EmployeeNo)
+	ref, err := a.Store.RecordGrievance(c.Request.Context(), body.EmployeeNo, body.Category, body.Title, body.Text, d.EmployeeNo)
 	answer(c, gin.H{"reference": ref}, err)
 }
 

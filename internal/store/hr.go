@@ -117,6 +117,14 @@ type AttendanceRecord struct {
 	// disagrees with them the first time either is corrected.
 	Hours     float64   `json:"hours"`
 	CreatedAt time.Time `json:"created_at"`
+	// A corrected day keeps the first times it replaced, and who changed them.
+	// UpdatedAt is the last change made here: created, corrected or undone.
+	UpdatedAt        time.Time  `json:"updated_at"`
+	CorrectedAt      *time.Time `json:"corrected_at,omitempty"`
+	CorrectedBy      string     `json:"corrected_by,omitempty"`
+	CorrectionNote   string     `json:"correction_note,omitempty"`
+	OriginalClockIn  *time.Time `json:"original_clock_in,omitempty"`
+	OriginalClockOut *time.Time `json:"original_clock_out,omitempty"`
 }
 
 type HRCounts struct {
@@ -938,39 +946,41 @@ func (s *Store) ListAttendanceScoped(ctx context.Context, workDate, plantCode, d
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	where := []string{"1=1"}
+	args := []any{}
+	add := func(cond string, v any) {
+		args = append(args, v)
+		where = append(where, strings.ReplaceAll(cond, "$?", "$"+itoa(len(args))))
+	}
+	if len(restrictToEmployeeNos) > 0 {
+		add(`e.employee_no = ANY($?)`, restrictToEmployeeNos)
+	}
+	if workDate != "" {
+		add(`a.work_date = $?`, workDate)
+	}
+	if plantCode != "" {
+		add(`e.plant_code = $?`, plantCode)
+	}
+	if departmentCode != "" {
+		add(`d.code = $?`, strings.ToUpper(departmentCode))
+	}
+	return s.listAttendance(ctx, strings.Join(where, " AND "), args, limit, offset)
+}
+
+func (s *Store) listAttendance(ctx context.Context, where string, args []any, limit, offset int) ([]AttendanceRecord, error) {
 	q := `
 		SELECT a.id, a.employee_id, e.employee_no, e.first_name || ' ' || e.last_name,
 		       a.work_date, a.clock_in, a.clock_out, a.status, a.location, a.method, a.notes,
 		       a.department_code, a.block, a.latitude, a.longitude, a.accuracy_m,
-		       a.wifi_bssid, a.verification_note, a.created_at
+		       a.wifi_bssid, a.verification_note, a.created_at,
+		       a.corrected_at, COALESCE(TRIM(cb.first_name || ' ' || cb.last_name), ''), a.correction_note,
+		       a.original_clock_in, a.original_clock_out,
+		       GREATEST(a.created_at, a.corrected_at, a.correction_undone_at)
 		FROM erp_attendance_records a
 		JOIN erp_employees e ON e.id = a.employee_id
 		LEFT JOIN erp_departments d ON d.id = e.department_id
-		WHERE 1=1`
-	args := []any{}
-	n := 1
-	if len(restrictToEmployeeNos) > 0 {
-		q += ` AND e.employee_no = ANY($` + itoa(n) + `)`
-		args = append(args, restrictToEmployeeNos)
-		n++
-	}
-	if workDate != "" {
-		q += ` AND a.work_date = $` + itoa(n)
-		args = append(args, workDate)
-		n++
-	}
-	if plantCode != "" {
-		q += ` AND e.plant_code = $` + itoa(n)
-		args = append(args, plantCode)
-		n++
-	}
-	if departmentCode != "" {
-		q += ` AND d.code = $` + itoa(n)
-		args = append(args, strings.ToUpper(departmentCode))
-		n++
-	}
-	_ = n
-	q += ` ORDER BY a.work_date DESC, e.last_name LIMIT ` + itoa(limit) + ` OFFSET ` + itoa(offset)
+		LEFT JOIN erp_employees cb ON cb.employee_no = NULLIF(a.corrected_by_employee_no, '')
+		WHERE ` + where + ` ORDER BY a.work_date DESC, e.last_name LIMIT ` + itoa(limit) + ` OFFSET ` + itoa(offset)
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -982,7 +992,8 @@ func (s *Store) ListAttendanceScoped(ctx context.Context, workDate, plantCode, d
 		if err := rows.Scan(&a.ID, &a.EmployeeID, &a.EmployeeNo, &a.EmployeeName,
 			&a.WorkDate, &a.ClockIn, &a.ClockOut, &a.Status, &a.Location, &a.Method, &a.Notes,
 			&a.DepartmentCode, &a.Block, &a.Latitude, &a.Longitude, &a.AccuracyM,
-			&a.WifiBSSID, &a.VerificationNote, &a.CreatedAt); err != nil {
+			&a.WifiBSSID, &a.VerificationNote, &a.CreatedAt,
+			&a.CorrectedAt, &a.CorrectedBy, &a.CorrectionNote, &a.OriginalClockIn, &a.OriginalClockOut, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		a.Hours = attendanceHours(a.ClockIn, a.ClockOut)
