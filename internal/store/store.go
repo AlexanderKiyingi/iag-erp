@@ -45,6 +45,8 @@ type Store struct {
 	hrDepartment    string
 	// staffPaymentsInFinance: Finance pays staff money, not HR's Pay desk.
 	staffPaymentsInFinance bool
+	// staffPayeeSync: Finance may read confirmed staff payment details.
+	staffPayeeSync bool
 }
 
 // SetHRDepartment names the department whose people are HR, for the notes

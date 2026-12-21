@@ -37,6 +37,24 @@ Enterprise resource planning microservice for the IAG platform — HR (employees
 
 Payroll journal posting remains in **iag-finance**; ERP owns workforce master data and leave/attendance workflow.
 
+### Staff payment details (decision 2026-12-22; migration 037)
+
+Finance pays all staff money but holds no staff bank or mobile-money details; HR keeps them. One set per person at a time (bank, or MTN/Airtel wallet), entered by one person and **confirmed by another** (never the person who entered them, never the payee). A change is a new row: the confirmed set it replaces becomes `superseded` and stays in the history. Every answer shows the account number masked (`****1234`); only the confirmer's review carries the whole number, with `Cache-Control: no-store`, and each look is recorded in `erp_staff_payee_events`. Only confirmed sets leave HR, to Finance's own service sign-in. Finance **pulls** them (`GET /finance/staff-payees?after=<seq>`), the same channel as staff payables; there is no event, so a number never travels on the shared topic.
+
+| Method | Path | Permission | Description |
+|--------|------|------------|-------------|
+| GET | `/payee-accounts/status` | any payee permission | `{"sync_enabled": ...}` |
+| GET | `/payee-accounts?status=pending` | view, change or confirm | Details by status, masked |
+| GET/POST | `/employees/:employee_no/payee-accounts` | `erp.view_payee_accounts` / `erp.change_payee_accounts` | A person's details and history, masked / enter new details (wait for confirmation) |
+| GET | `/payee-accounts/:id/review` | `erp.confirm_payee_accounts` | The whole number, to the confirmer only |
+| POST | `/payee-accounts/:id/decide` | `erp.confirm_payee_accounts` | `{approve, note}`; sending back needs a reason |
+| POST | `/payee-accounts/:id/withdraw` | `erp.change_payee_accounts` | Take back details still waiting |
+| POST | `/payee-accounts/:id/retire` | `erp.change_payee_accounts` | Stop paying to confirmed details (needs a reason) |
+| POST | `/payee-accounts/resend` | `erp.confirm_payee_accounts` | The backfill: every confirmed set is offered to Finance again |
+| GET | `/finance/staff-payees` | service client `FINANCE_CLIENT_ID` only | What Finance reads; empty with `enabled:false` while the switch is off |
+
+Switch: `STAFF_PAYEE_SYNC_ENABLED` (default `false`). Off, HR can still enter and confirm details; nothing is served to Finance. The three new permissions (`erp.view_payee_accounts`, `erp.change_payee_accounts`, `erp.confirm_payee_accounts`) must be added to authentication's catalogue and the gateway's service permissions before anyone holds them.
+
 ### Production orders
 
 | Method | Path | Description |

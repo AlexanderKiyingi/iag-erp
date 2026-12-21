@@ -47,8 +47,11 @@ var deskRoles = map[string][]string{
 	"payer":    {"erp.post_payroll"},
 	"director": {"erp.approve_payroll", "erp.view_recruitment", "erp.change_recruitment"},
 	"manager":  nil,
-	"staff":    nil,
-	"other":    nil,
+	// clerk enters staff payment details and lead confirms them (decision 2026-12-22).
+	"clerk": {"erp.view_payee_accounts", "erp.change_payee_accounts"},
+	"lead":  {"erp.view_payee_accounts", "erp.confirm_payee_accounts"},
+	"staff": nil,
+	"other": nil,
 }
 
 func newDesks(t *testing.T) *desks {

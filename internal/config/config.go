@@ -80,6 +80,10 @@ type Config struct {
 	// FinanceClientID is Finance's service sign-in: the only caller of the
 	// routes that hand it staff money and take its payments back.
 	FinanceClientID string
+	// StaffPayeeSync lets Finance read confirmed staff bank and mobile-money
+	// details (decision 2026-12-22). Entering and confirming work either way;
+	// nothing leaves HR until this is on. Off by default.
+	StaffPayeeSync bool
 }
 
 func Load() (*Config, error) {
@@ -118,6 +122,7 @@ func Load() (*Config, error) {
 		UpstreamWarehouse:        strings.TrimRight(strings.TrimSpace(os.Getenv("UPSTREAM_WAREHOUSE")), "/"),
 		StaffPaymentsInFinance:   getenv("STAFF_PAYMENTS_IN_FINANCE", "false") == "true",
 		FinanceClientID:          strings.TrimSpace(getenv("FINANCE_CLIENT_ID", "iag-finance")),
+		StaffPayeeSync:           getenv("STAFF_PAYEE_SYNC_ENABLED", "false") == "true",
 		HRScopeEnforced:          getenv("HR_SCOPE_ENFORCED", "false") == "true",
 		HRWorkWeek:               getenv("HR_WORK_WEEK", "1,2,3,4,5"),
 		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),

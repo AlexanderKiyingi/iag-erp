@@ -1,0 +1,68 @@
+-- Where staff money is paid to (decision 2026-12-22).
+--
+-- Finance pays every kind of staff money (migration 035) but holds no staff
+-- bank or mobile-money details: HR does. This is where HR keeps them, one
+-- account per person at a time, with a history.
+--
+-- A person's details are entered by one HR person and confirmed by another
+-- (never the person who entered them, and never the payee). Only confirmed
+-- details leave this service, and only to Finance's own service sign-in. A
+-- change is a new row: the confirmed row it replaces becomes 'superseded' and
+-- stays, so what was paid where is always explainable. Nothing is deleted.
+--
+-- seq is the number Finance reads by ("everything after the last number I
+-- saw"). It is given when a row is confirmed, and again by a resend, so a
+-- resend reaches a Finance that lost its copy.
+--
+-- Safe to run twice. Nothing is sent until STAFF_PAYEE_SYNC_ENABLED is on.
+
+CREATE SEQUENCE IF NOT EXISTS erp_staff_payee_feed_seq;
+
+CREATE TABLE IF NOT EXISTS erp_staff_payee_accounts (
+    id                     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    -- PAYEE-0001: what people say aloud; the id never shows.
+    ref                    TEXT NOT NULL UNIQUE,
+    employee_id            UUID NOT NULL REFERENCES erp_employees (id),
+    method                 TEXT NOT NULL CHECK (method IN ('bank', 'mobile_money')),
+    -- Bank: the bank's name. Mobile money: the provider's name (MTN Mobile Money).
+    bank_name              TEXT NOT NULL DEFAULT '',
+    branch                 TEXT NOT NULL DEFAULT '',
+    account_name           TEXT NOT NULL CHECK (account_name <> ''),
+    -- The account number, or the wallet's phone number for mobile money.
+    account_number         TEXT NOT NULL CHECK (account_number <> ''),
+    swift_bic              TEXT NOT NULL DEFAULT '',
+    provider               TEXT NOT NULL DEFAULT '' CHECK (provider IN ('', 'mtn', 'airtel')),
+    currency               TEXT NOT NULL DEFAULT 'UGX',
+    status                 TEXT NOT NULL DEFAULT 'pending'
+                           CHECK (status IN ('pending', 'confirmed', 'rejected', 'withdrawn', 'superseded', 'retired')),
+    entered_by_employee_no TEXT NOT NULL,
+    entered_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    decided_by_employee_no TEXT NOT NULL DEFAULT '',
+    decided_at             TIMESTAMPTZ,
+    decision_note          TEXT NOT NULL DEFAULT '',
+    confirmed_at           TIMESTAMPTZ,
+    -- What Finance reads by. Set on confirm and on resend, never on a row that
+    -- was not confirmed.
+    seq                    BIGINT UNIQUE,
+    CONSTRAINT erp_staff_payee_method_fields CHECK (
+        (method = 'bank' AND bank_name <> '' AND provider = '')
+        OR (method = 'mobile_money' AND provider <> ''))
+);
+
+-- One change waits at a time per person, and one set of details is in force.
+CREATE UNIQUE INDEX IF NOT EXISTS erp_staff_payee_one_pending
+    ON erp_staff_payee_accounts (employee_id) WHERE status = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS erp_staff_payee_one_confirmed
+    ON erp_staff_payee_accounts (employee_id) WHERE status = 'confirmed';
+CREATE INDEX IF NOT EXISTS erp_staff_payee_employee_idx ON erp_staff_payee_accounts (employee_id, entered_at);
+
+-- Who did what to a person's details, and when. Account numbers are never written here.
+CREATE TABLE IF NOT EXISTS erp_staff_payee_events (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    account_id        UUID NOT NULL REFERENCES erp_staff_payee_accounts (id),
+    action            TEXT NOT NULL,
+    actor_employee_no TEXT NOT NULL DEFAULT '',
+    note              TEXT NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS erp_staff_payee_events_account_idx ON erp_staff_payee_events (account_id, created_at);

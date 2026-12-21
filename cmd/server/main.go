@@ -81,6 +81,7 @@ func main() {
 	st.SetHRDepartment(cfg.HRBirthdayDepartmentCode)
 	st.SetLeaveCheckBasis(cfg.HRLeaveCheckBasis)
 	st.SetStaffPaymentsInFinance(cfg.StaffPaymentsInFinance)
+	st.SetStaffPayeeSync(cfg.StaffPayeeSync)
 	auditStore := auditlog.NewStore(pool)
 	outboxStore := outbox.NewStore(pool)
 

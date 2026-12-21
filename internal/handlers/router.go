@@ -246,6 +246,20 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/finance/staff-payables/paid", finance, api.RecordFinancePayment)
 		v1.GET("/finance/hr-vouchers", finance, api.PastVouchers)
 
+		// Where staff money is paid to (decision 2026-12-22): entered by one
+		// person, confirmed by another; Finance reads the confirmed ones with
+		// its own sign-in. Numbers are masked in every answer but the review.
+		v1.GET("/payee-accounts/status", appmw.RequireAnyPermission("erp.view_payee_accounts", "erp.change_payee_accounts", "erp.confirm_payee_accounts"), api.PayeeStatus)
+		v1.GET("/payee-accounts", appmw.RequireAnyPermission("erp.view_payee_accounts", "erp.change_payee_accounts", "erp.confirm_payee_accounts"), api.ListPayeeAccounts)
+		v1.GET("/employees/:employee_no/payee-accounts", appmw.RequirePermission("erp.view_payee_accounts"), api.EmployeePayeeAccounts)
+		v1.POST("/employees/:employee_no/payee-accounts", appmw.RequirePermission("erp.change_payee_accounts"), api.EnterPayeeAccount)
+		v1.POST("/payee-accounts/resend", appmw.RequirePermission("erp.confirm_payee_accounts"), api.ResendPayeeAccounts)
+		v1.GET("/payee-accounts/:id/review", appmw.RequirePermission("erp.confirm_payee_accounts"), api.ReviewPayeeAccount)
+		v1.POST("/payee-accounts/:id/decide", appmw.RequirePermission("erp.confirm_payee_accounts"), api.DecidePayeeAccount)
+		v1.POST("/payee-accounts/:id/withdraw", appmw.RequirePermission("erp.change_payee_accounts"), api.WithdrawPayeeAccount)
+		v1.POST("/payee-accounts/:id/retire", appmw.RequirePermission("erp.change_payee_accounts"), api.RetirePayeeAccount)
+		v1.GET("/finance/staff-payees", finance, api.FinancePayees)
+
 		// Contracts and leaving.
 		v1.GET("/exits", appmw.RequirePermission("erp.view_employee"), api.ListExits)
 		v1.POST("/employees/:employee_no/employment", appmw.RequirePermission("erp.change_employee"), api.ChangeEmployment)
