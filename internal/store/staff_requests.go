@@ -103,11 +103,17 @@ type StaffRequest struct {
 	// CanDecide is whether the reader is who this is waiting for.
 	CanDecide bool `json:"can_decide"`
 	Mine      bool `json:"mine"`
+	// ApprovedByMe: the reader approved it at some desk, so they may not pay it.
+	ApprovedByMe bool `json:"approved_by_me"`
+	// AssignedTo is who HR handed it to when the manager could not decide.
+	AssignedTo string `json:"assigned_to,omitempty"`
 
 	managerNo string
 	receiptID *uuid.UUID
 	// filedBy asked for it; HR filing for somebody else may not then decide it.
 	filedBy string
+	// approvers approved it at one desk or another.
+	approvers []string
 }
 
 // gains is true for everybody who gets something out of it.
@@ -124,7 +130,8 @@ func (r *StaffRequest) decidableBy(d Desk) bool {
 	}
 	switch r.Stage {
 	case stageManager:
-		return r.managerNo == d.EmployeeNo
+		// With nobody left to ask, HR decides in the manager's place.
+		return r.managerNo == d.EmployeeNo || (r.managerNo == "" && d.HR)
 	case stageHR:
 		return d.HR
 	case stageFinance, stageAccounts:
@@ -145,9 +152,23 @@ const requestSelect = `SELECT r.id, r.request_no, r.kind, e.employee_no, TRIM(e.
 	        ORDER BY COALESCE(le.first_name, cw.name)), '[]')
 	 FROM erp_staff_request_lines l LEFT JOIN erp_employees le ON le.id = l.employee_id
 	 LEFT JOIN erp_casual_workers cw ON cw.id = l.casual_id WHERE l.request_id = r.id),
-	COALESCE((SELECT ev.actor_employee_no FROM erp_staff_request_events ev WHERE ev.request_id = r.id ORDER BY ev.created_at LIMIT 1), '')
+	COALESCE((SELECT ev.actor_employee_no FROM erp_staff_request_events ev WHERE ev.request_id = r.id ORDER BY ev.created_at LIMIT 1), ''),
+	(SELECT COALESCE(array_agg(DISTINCT ev.actor_employee_no), '{}') FROM erp_staff_request_events ev
+	 WHERE ev.request_id = r.id AND ev.action = 'approved' AND ev.actor_employee_no <> ''),
+	COALESCE(TRIM(ax.first_name || ' ' || ax.last_name), '')
 	FROM erp_staff_requests r JOIN erp_employees e ON e.id = r.employee_id
-	LEFT JOIN erp_employees m ON m.id = e.manager_id LEFT JOIN erp_payment_vouchers v ON v.id = r.voucher_id`
+	LEFT JOIN erp_employees ax ON ax.employee_no = NULLIF(r.assigned_to_employee_no, '') AND ax.status <> 'terminated'
+	-- The manager who decides is the nearest one up who has not left.
+	LEFT JOIN LATERAL (
+	    WITH RECURSIVE up AS (
+	        SELECT u.id, u.manager_id, u.status, 1 AS depth FROM erp_employees u WHERE u.id = e.manager_id
+	      UNION ALL
+	        SELECT u.id, u.manager_id, u.status, up.depth + 1 FROM erp_employees u JOIN up ON u.id = up.manager_id
+	        WHERE up.status = 'terminated' AND up.depth < 10
+	    )
+	    SELECT id FROM up WHERE status <> 'terminated' AND id <> e.id ORDER BY depth LIMIT 1
+	) am ON true
+	LEFT JOIN erp_employees m ON m.id = COALESCE(ax.id, am.id) LEFT JOIN erp_payment_vouchers v ON v.id = r.voucher_id`
 
 func scanRequest(row pgx.Row) (*StaffRequest, error) {
 	var r StaffRequest
@@ -155,7 +176,7 @@ func scanRequest(row pgx.Row) (*StaffRequest, error) {
 	var amount float64
 	err := row.Scan(&r.ID, &r.RequestNo, &r.Kind, &r.EmployeeNo, &r.EmployeeName, &r.Title, &r.Note, &r.StartsOn,
 		&r.EndsOn, &amount, &r.Taxable, &details, &r.Stage, &r.WaitingOn, &r.managerNo, &r.VoucherNo, &r.PaidOn,
-		&r.receiptID, &accounts, &r.CreatedAt, &r.UpdatedAt, &lines, &r.filedBy)
+		&r.receiptID, &accounts, &r.CreatedAt, &r.UpdatedAt, &lines, &r.filedBy, &r.approvers, &r.AssignedTo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -177,6 +198,10 @@ func scanRequest(row pgx.Row) (*StaffRequest, error) {
 // its money is only for those who may see pay, and for the person themselves.
 func (r *StaffRequest) showTo(d Desk) {
 	r.CanDecide, r.Mine = r.decidableBy(d), r.gains(d.EmployeeNo)
+	r.ApprovedByMe = d.EmployeeNo != "" && slices.Contains(r.approvers, d.EmployeeNo)
+	if r.Stage == stageManager && r.managerNo == "" {
+		r.WaitingOn = "HR"
+	}
 	if label := map[string]string{stageHR: "HR", stageFinance: "Finance", stageAccounts: "Finance", stageToPay: "Finance", stageDirector: "Director"}[r.Stage]; label != "" {
 		r.WaitingOn = label
 	}
@@ -203,6 +228,7 @@ func (r *StaffRequest) showTo(d Desk) {
 // canRead mirrors the WHERE in ListStaffRequests.
 func (r *StaffRequest) canRead(d Desk) bool {
 	return d.seesAll() || r.gains(d.EmployeeNo) || d.leads(r.EmployeeNo) ||
+		(r.Stage == stageManager && r.managerNo != "" && r.managerNo == d.EmployeeNo) ||
 		slices.ContainsFunc(r.Lines, func(l RequestLine) bool { return d.leads(l.EmployeeNo) })
 }
 
@@ -219,8 +245,9 @@ func (s *Store) ListStaffRequests(ctx context.Context, d Desk, mine bool) ([]Sta
 	}
 	rows, err := s.pool.Query(ctx, requestSelect+` WHERE ($1 OR e.employee_no = ANY($2) OR EXISTS (
 		SELECT 1 FROM erp_staff_request_lines l JOIN erp_employees le ON le.id = l.employee_id
-		WHERE l.request_id = r.id AND le.employee_no = ANY($2)))
-		ORDER BY r.created_at DESC LIMIT 2000`, d.seesAll() && !mine, who)
+		WHERE l.request_id = r.id AND le.employee_no = ANY($2))
+		OR (NOT $4 AND r.stage = 'manager' AND m.employee_no = $3))
+		ORDER BY r.created_at DESC LIMIT 2000`, d.seesAll() && !mine, who, d.EmployeeNo, mine)
 	if err != nil {
 		return nil, err
 	}
@@ -510,6 +537,23 @@ func (s *Store) CreateStaffRequest(ctx context.Context, in StaffRequestInput, d 
 				if l.CasualID != nil {
 					if !d.HR && len(d.Team) == 0 {
 						return ErrForbidden
+					}
+					// A manager claims for casual workers in their own department
+					// or their team's; HR for anybody.
+					if !d.HR {
+						var ours bool
+						var who string
+						if err := tx.QueryRow(ctx, `SELECT c.name, c.department_id IS NOT NULL AND c.department_id IN
+							(SELECT department_id FROM erp_employees WHERE employee_no = ANY($2) AND department_id IS NOT NULL)
+							FROM erp_casual_workers c WHERE c.id = $1`, l.CasualID, append([]string{d.EmployeeNo}, d.Team...)).Scan(&who, &ours); err != nil {
+							if errors.Is(err, pgx.ErrNoRows) {
+								return ErrBadInput
+							}
+							return err
+						}
+						if !ours {
+							return refuse("%s works for another department: their own manager or HR claims for them", who)
+						}
 					}
 					if err := tx.QueryRow(ctx, `SELECT name, daily_rate / 8 FROM erp_casual_workers
 						WHERE id = $1 AND status = 'working' AND started_on <= $2`, l.CasualID, from).Scan(&name, &hourly); err != nil {
@@ -906,6 +950,9 @@ func (s *Store) PayStaffRequests(ctx context.Context, ids []uuid.UUID, method st
 			if r.gains(d.EmployeeNo) {
 				return refuse("%s pays you, so somebody else in Finance has to pay it", r.RequestNo)
 			}
+			if slices.Contains(r.approvers, d.EmployeeNo) {
+				return refuse("you approved %s, so somebody else in Finance has to pay it", r.RequestNo)
+			}
 			if _, err := tx.Exec(ctx, `UPDATE erp_staff_requests SET voucher_id = $2, paid_on = $3 WHERE id = $1`, id, voucher, todayHR()); err != nil {
 				return err
 			}
@@ -1133,4 +1180,47 @@ func (s *Store) StaffRequestReceipt(ctx context.Context, id uuid.UUID, d Desk) (
 		return nil, ErrNotFound
 	}
 	return s.GetAttachment(ctx, *r.receiptID)
+}
+
+// ReassignStaffRequest is HR handing a request that waits on a manager to
+// somebody else, or to HR itself when employeeNo is empty.
+func (s *Store) ReassignStaffRequest(ctx context.Context, id uuid.UUID, employeeNo, note string, d Desk) (*StaffRequest, error) {
+	if !d.HR || d.EmployeeNo == "" {
+		return nil, ErrForbidden
+	}
+	note = strings.Join(strings.Fields(note), " ")
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		r, err := s.loadRequest(ctx, tx, id, true)
+		if err != nil {
+			return err
+		}
+		if r.Stage != stageManager {
+			return refuse("only a request waiting on a manager can be handed to somebody else")
+		}
+		if employeeNo == "" {
+			return s.requestMoved(ctx, tx, id, "reassigned", r.Stage, stageHR, strings.TrimSpace("Sent to HR. "+note), d.EmployeeNo)
+		}
+		to, err := findStaffer(ctx, tx, employeeNo)
+		if err != nil {
+			return err
+		}
+		if to.status == "terminated" {
+			return refuse("%s has left", to.name)
+		}
+		if r.gains(to.no) || r.filedBy == to.no {
+			return refuse("%s cannot decide a request they gain from or filed", to.name)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE erp_staff_requests SET assigned_to_employee_no = $2, updated_at = NOW() WHERE id = $1`, id, to.no); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO erp_staff_request_events (request_id, action, from_stage, to_stage, note, actor_employee_no)
+			VALUES ($1, 'reassigned', $2, $2, $3, $4)`, id, r.Stage, strings.TrimSpace("Handed to "+to.name+". "+note), d.EmployeeNo); err != nil {
+			return err
+		}
+		return notice(ctx, tx, to.id, r.RequestNo+" from "+r.EmployeeName+" is waiting for your decision", "/requests?id="+r.RequestNo)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetStaffRequest(ctx, id, d)
 }

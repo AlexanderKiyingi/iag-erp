@@ -91,6 +91,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.PATCH("/leave-requests/:id", appmw.RequirePermission("erp.change_leave"), api.UpdateLeaveRequest)
 		v1.POST("/leave-requests/:id/decide", appmw.RequireAnyPermission("erp.approve_leave", "erp.admin.read"), api.DecideLeaveRequest)
 		v1.POST("/leave-requests/:id/cancel", appmw.RequirePermission("erp.change_leave"), api.CancelLeaveRequest)
+		v1.POST("/leave-requests/:id/reopen", appmw.RequirePermission("erp.approve_leave"), api.ReopenLeaveRequest)
 		// The approval desks. Guarded here with the weakest permission any hop
 		// can need; the handler raises that to erp.approve_leave for the hops
 		// that decide, because route middleware cannot see which desk the body
@@ -104,6 +105,9 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/attendance/clock-in", appmw.RequirePermission("erp.change_attendance"), api.ClockIn)
 		v1.POST("/attendance/clock-out", appmw.RequirePermission("erp.change_attendance"), api.ClockOut)
 		v1.DELETE("/attendance/:id", appmw.RequirePermission("erp.change_attendance"), api.DeleteAttendance)
+		v1.POST("/attendance/:id/correct", appmw.RequirePermission("erp.change_attendance"), api.CorrectAttendance)
+		v1.POST("/attendance/:id/undo-correction", appmw.RequirePermission("erp.change_attendance"), api.UndoAttendanceCorrection)
+		v1.POST("/employees/:employee_no/attendance-note", appmw.RequirePermission("erp.change_attendance"), api.AttendanceNote)
 
 		// Recruitment. Not employee-scoped: a candidate is not on the roster,
 		// so there is no reporting line to narrow by.
@@ -147,6 +151,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.PATCH("/performance/kpis/:id", appmw.RequirePermission("erp.change_performance"), api.UpdateKPI)
 		v1.POST("/performance/kpis/:id/readings", appmw.RequirePermission("erp.change_performance"), api.RecordKPIReading)
 		v1.POST("/performance/reviews/:id/remind", appmw.RequirePermission("erp.change_performance"), api.RemindReview)
+		v1.POST("/performance/reviews/:id/calibrate", appmw.RequirePermission("erp.change_performance"), api.CalibrateReview)
+		v1.POST("/performance/reviews/:id/reset", appmw.RequirePermission("erp.change_performance"), api.ResetReview)
 		// No permission of its own: an employee signs their own review whatever
 		// their role. The handler decides who may sign as whom.
 		v1.POST("/performance/reviews/:id/sign", api.SignReview)
@@ -185,6 +191,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// the store works out who may read, decide and pay each one.
 		v1.GET("/hr-settings", api.GetHRSettings)
 		v1.PATCH("/hr-settings", appmw.RequirePermission("erp.change_hr_records"), api.SaveHRSettings)
+		v1.GET("/hr-settings/changes", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ListSettingChanges)
+		v1.POST("/hr-settings/changes/:id/:action", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ActOnSettingChange)
 		v1.POST("/grievances", appmw.RequirePermission("erp.change_hr_records"), api.RecordGrievance)
 		v1.GET("/hr-changes", appmw.RequirePermission("erp.change_hr_records"), api.HRChanges)
 		v1.GET("/staff-requests", api.ListStaffRequests)
@@ -209,6 +217,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/casual-sheet", appmw.RequirePermission("erp.view_hr_records"), api.CasualSheet)
 		v1.POST("/casual-sheet", appmw.RequirePermission("erp.change_hr_records"), api.SaveCasualSheet)
 		v1.POST("/casual-sheet/approve", appmw.RequirePermission("erp.change_hr_records"), api.ApproveCasualSheet)
+		v1.POST("/casual-sheet/approve-waiting", appmw.RequirePermission("erp.change_hr_records"), api.ApproveWaitingCasualDays)
 		v1.GET("/casual-wages", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll"), api.CasualWages)
 		v1.POST("/casual-wages/pay", appmw.RequirePermission("erp.post_payroll"), api.PayCasualWages)
 

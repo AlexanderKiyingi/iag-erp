@@ -56,6 +56,18 @@ func (s *Store) HRChanges(ctx context.Context, cases bool, limit int) (json.RawM
 		  SELECT m.created_at, m.recorded_by_employee_no, 'Recorded a medical check for ' || trim(e.first_name || ' ' || e.last_name)
 		    FROM erp_medical_checks m JOIN erp_employees e ON e.id = m.employee_id
 		  UNION ALL
+		  SELECT sc.created_at, sc.proposed_by_employee_no, 'Proposed a change to the '
+		           || CASE sc.kind WHEN 'limits' THEN 'approval limits' ELSE 'allowance rates' END || ' (' || sc.change_no || ')'
+		    FROM erp_hr_setting_changes sc
+		  UNION ALL
+		  SELECT sc.decided_at, sc.decided_by_employee_no,
+		         CASE sc.status WHEN 'approved' THEN 'Confirmed ' WHEN 'rejected' THEN 'Sent back ' ELSE 'Withdrew ' END
+		           || 'the change to the ' || CASE sc.kind WHEN 'limits' THEN 'approval limits' ELSE 'allowance rates' END || ' (' || sc.change_no || ')'
+		    FROM erp_hr_setting_changes sc WHERE sc.status <> 'pending' AND sc.decided_by_employee_no <> ''
+		  UNION ALL
+		  SELECT cw.updated_at, cw.extended_by_employee_no, 'Extended casual worker ' || cw.name || ' to ' || to_char(cw.extended_until, 'DD Mon YYYY')
+		    FROM erp_casual_workers cw WHERE cw.extended_until IS NOT NULL AND cw.extended_by_employee_no <> ''
+		  UNION ALL
 		  SELECT ii.issued_on::timestamptz, ii.issued_by_employee_no, 'Issued ' || it.name || ' (' || it.tag || ') to ' || trim(e.first_name || ' ' || e.last_name)
 		    FROM erp_staff_item_issues ii JOIN erp_staff_items it ON it.id = ii.item_id JOIN erp_employees e ON e.id = ii.employee_id
 		)
