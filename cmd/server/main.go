@@ -60,6 +60,14 @@ func main() {
 	}
 
 	st := store.New(pool)
+	if cfg.ApprovalChainsFromDB {
+		// A chainstore that cannot start would leave approvals on desks nobody
+		// is editing any more; refuse to start instead.
+		if err := st.UseChainStore(ctx); err != nil {
+			log.Fatalf("approval chains: %v", err)
+		}
+		log.Printf("approval chains: stored chains on (APPROVAL_CHAINS_FROM_DB)")
+	}
 
 	// A widened allowlist in Go and the CHECK constraint that mirrors it land at
 	// different moments — the binary on restart, the migration when it runs. In

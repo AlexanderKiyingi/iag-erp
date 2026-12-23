@@ -35,6 +35,7 @@ type desks struct {
 	pool   *pgxpool.Pool
 	st     *store.Store
 	router http.Handler
+	auth   *appmw.PlatformAuth
 	api    *API
 	key    *rsa.PrivateKey
 	prefix string
@@ -79,8 +80,8 @@ func newDesks(t *testing.T) *desks {
 	st := store.New(pool)
 	d := &desks{t: t, ctx: ctx, pool: pool, st: st, key: key, prefix: "D" + strings.ToUpper(uuid.NewString()[:8])}
 	d.api = &API{Cfg: &config.Config{ServiceName: "erp-test", FinanceClientID: "iag-finance"}, Store: st}
-	d.router = NewRouter(RouterDeps{API: d.api, StrictRBAC: true,
-		PlatformAuth: appmw.NewPlatformAuth(appmw.PlatformAuthOptions{Mode: "jwt", Verifier: verifier})})
+	d.auth = appmw.NewPlatformAuth(appmw.PlatformAuthOptions{Mode: "jwt", Verifier: verifier})
+	d.router = NewRouter(RouterDeps{API: d.api, StrictRBAC: true, PlatformAuth: d.auth})
 	for who := range deskRoles {
 		hired := "2020-01-06"
 		if _, err := st.CreateEmployee(ctx, store.CreateEmployeeInput{EmployeeNo: d.no(who), FirstName: who, LastName: "Test",

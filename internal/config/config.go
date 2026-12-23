@@ -60,6 +60,10 @@ type Config struct {
 	// computes statutory deductions against live pay data, and it should not be
 	// reachable anywhere the tax tables have not been reviewed.
 	PayrollEnabled bool
+	// ApprovalChainsFromDB moves the payroll and leave desk lists onto
+	// platform-go's chainstore (versions, draft then confirm, groups, shared
+	// admin API). Off by default. APPROVAL_CHAINS_FROM_DB.
+	ApprovalChainsFromDB bool
 
 	// EmployeeGroupSync pushes HR's working roster to the authentication
 	// service's employee group (which carries procurement.request_purchase).
@@ -122,6 +126,7 @@ func Load() (*Config, error) {
 		HRWorkWeek:               getenv("HR_WORK_WEEK", "1,2,3,4,5"),
 		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),
 		PayrollEnabled:           getenv("PAYROLL_ENABLED", "false") == "true",
+		ApprovalChainsFromDB:     getenv("APPROVAL_CHAINS_FROM_DB", "false") == "true",
 		EmployeeGroupSync:        getenv("EMPLOYEE_GROUP_SYNC", "false") == "true",
 	}
 

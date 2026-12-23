@@ -23,6 +23,7 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{"erp.run_payroll", "Compute and cancel payroll runs"},
 		{"erp.approve_payroll", "Approve a payroll run prepared by someone else"},
 		{"erp.post_payroll", "Release an approved payroll run to the ledger"},
+		{"erp.manage_approval_chains", "Change who approves payroll runs and leave, and in what order"},
 		{"erp.view_recruitment", "View job requisitions, candidates and applications"},
 		{"erp.change_recruitment", "Raise requisitions and move applicants through the pipeline"},
 		{"erp.view_lifecycle", "View onboarding and offboarding checklists"},

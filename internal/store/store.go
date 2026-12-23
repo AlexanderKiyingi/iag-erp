@@ -4,6 +4,8 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 )
 
 var (
@@ -45,6 +47,9 @@ type Store struct {
 	hrDepartment    string
 	// staffPaymentsInFinance: Finance pays staff money, not HR's Pay desk.
 	staffPaymentsInFinance bool
+	// chains holds the payroll and leave desk lists when APPROVAL_CHAINS_FROM_DB
+	// is on; nil keeps the desks in code. See approval_chain_store.go.
+	chains *chainstore.Store
 }
 
 // SetHRDepartment names the department whose people are HR, for the notes
