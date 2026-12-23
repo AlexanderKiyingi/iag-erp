@@ -36,6 +36,25 @@ type Definition struct {
 	Desks                []DeskDef  `json:"desks"`
 }
 
+// clone returns a copy that shares no slices with d, so a caller can change
+// what the store hands out without touching its cache.
+func (d Definition) clone() Definition {
+	out := d
+	if d.ConfirmedAt != nil {
+		t := *d.ConfirmedAt
+		out.ConfirmedAt = &t
+	}
+	if d.Desks != nil {
+		out.Desks = make([]DeskDef, len(d.Desks))
+		for i, k := range d.Desks {
+			k.Groups = append([]string(nil), k.Groups...)
+			k.RolePatterns = append([]string(nil), k.RolePatterns...)
+			out.Desks[i] = k
+		}
+	}
+	return out
+}
+
 // DeskDef is one desk of a stored chain.
 type DeskDef struct {
 	Key            string   `json:"key"`

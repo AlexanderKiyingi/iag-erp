@@ -353,7 +353,7 @@ func (s *Store) Active(ctx context.Context) ([]Definition, error) {
 	out := make([]Definition, 0, len(s.active))
 	for _, k := range s.order {
 		if d, ok := s.active[k]; ok {
-			out = append(out, d)
+			out = append(out, d.clone())
 		}
 	}
 	return out, nil

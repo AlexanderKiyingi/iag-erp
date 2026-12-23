@@ -331,3 +331,19 @@ func TestNewRefusesBadDefaults(t *testing.T) {
 		t.Fatal("blank service must be refused")
 	}
 }
+
+func TestActiveHandsOutCopies(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t, "t-copies")
+	d, err := s.ActiveOne(ctx, "quote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Desks[0].MinValue = 99
+	d.Desks[0].Groups[0] = "someone-else"
+	d.Desks = append(d.Desks[:1], d.Desks[1:]...)[:1]
+	again, _ := s.ActiveOne(ctx, "quote")
+	if len(again.Desks) != 2 || again.Desks[0].MinValue != 15 || again.Desks[0].Groups[0] != "sales-manager" {
+		t.Fatalf("changing a returned definition changed the store's cache: %+v", again.Desks)
+	}
+}
