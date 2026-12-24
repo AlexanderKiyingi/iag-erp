@@ -27,6 +27,8 @@ func writePayrollError(c *gin.Context, err error) {
 			"error": "payroll must be approved by someone other than its preparer",
 			"code":  "self_approval",
 		})
+	case errors.Is(err, store.ErrUnknownTaxTable):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "that PAYE table does not exist", "code": "unknown_tax_table"})
 	case errors.Is(err, store.ErrRunNotDraft):
 		c.JSON(http.StatusConflict, gin.H{"error": "run is no longer a draft", "code": "not_draft"})
 	case errors.Is(err, store.ErrRunNotApproved):
@@ -163,6 +165,60 @@ func (a *API) RecordExternalPayrollRun(c *gin.Context) {
 	// `skipped` is named rather than folded away: a payroll that covered fewer
 	// people than the caller sent must not read as a complete one.
 	c.JSON(http.StatusCreated, gin.H{"run": run, "skipped": skipped})
+}
+
+// GetTaxTable says which PAYE table payroll uses: what Finance last set, and
+// which table that gives for ?period=YYYY-MM (default: this month). Finance
+// defines it; nobody here chooses.
+func (a *API) GetTaxTable(c *gin.Context) {
+	end := time.Now().UTC()
+	if p := c.Query("period"); p != "" {
+		_, e, err := store.PeriodBounds(p)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "period must be YYYY-MM"})
+			return
+		}
+		end = e
+	}
+	ctx := c.Request.Context()
+	set, err := a.Store.GetTaxTableSetting(ctx)
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	choice, err := a.Store.TaxTableFor(ctx, store.PayrollScheme, end)
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"tax_table": choice.Table, "tax_table_default": choice.Default,
+		"source": choice.Source, "read_at": choice.ReadAt, "setting": set,
+	})
+}
+
+// ReceiveTaxTable is Finance sending the PAYE table it defined. Only Finance's
+// service sign-in reaches it. An empty tax_table clears the setting (the pay
+// date rule applies again).
+func (a *API) ReceiveTaxTable(c *gin.Context) {
+	var body struct {
+		TaxTable      string     `json:"tax_table"`
+		EffectiveFrom *string    `json:"effective_from"`
+		SetBy         string     `json:"set_by"`
+		SetAt         *time.Time `json:"set_at"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	item, err := a.Store.SetTaxTableSetting(c.Request.Context(), store.PayrollTaxTableSetting{
+		TaxTable: body.TaxTable, EffectiveFrom: body.EffectiveFrom, SetBy: body.SetBy, SetAt: body.SetAt,
+	})
+	if err != nil {
+		writePayrollError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
 }
 
 func (a *API) ApprovePayrollRun(c *gin.Context) {

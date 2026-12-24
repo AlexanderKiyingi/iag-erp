@@ -1540,5 +1540,476 @@
    "nssf_employer_whole": 0
   }
  ],
- "_comment_unpaid": "unpaid_leave_cases: IAG uses the fixed 30-day method (decision 2026-12-22): daily rate = round(basic / 30) to a whole shilling; adjusted_basic = round(daily rate * (30 - unpaid_days)); then PAYE and NSSF on adjusted_basic, all in whole shillings, half up. A month with no unpaid days pays basic itself (decision 2026-12-22). Derived by tools/script from the rule and the 2026-07 marginal slices, not from an engine. Fractional days are allowed."
+ "_comment_unpaid": "unpaid_leave_cases: IAG uses the fixed 30-day method (decision 2026-12-22): daily rate = round(basic / 30) to a whole shilling; adjusted_basic = round(daily rate * (30 - unpaid_days)); then PAYE and NSSF on adjusted_basic, all in whole shillings, half up. A month with no unpaid days pays basic itself (decision 2026-12-22). Derived by tools/script from the rule and the 2026-07 marginal slices, not from an engine. Fractional days are allowed.",
+ "table_cases": [
+  {
+   "name": "2026-08 table 2023 resident 0",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 0,
+   "paye": "0.00",
+   "paye_whole": 0
+  },
+  {
+   "name": "2026-08 table 2023 resident 100,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 100000,
+   "paye": "0.00",
+   "paye_whole": 0
+  },
+  {
+   "name": "2026-08 table 2023 resident 235,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 235000,
+   "paye": "0.00",
+   "paye_whole": 0
+  },
+  {
+   "name": "2026-08 table 2023 resident 300,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 300000,
+   "paye": "6500.00",
+   "paye_whole": 6500
+  },
+  {
+   "name": "2026-08 table 2023 resident 335,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 335000,
+   "paye": "10000.00",
+   "paye_whole": 10000
+  },
+  {
+   "name": "2026-08 table 2023 resident 372,500",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 372500,
+   "paye": "17500.00",
+   "paye_whole": 17500
+  },
+  {
+   "name": "2026-08 table 2023 resident 410,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 410000,
+   "paye": "25000.00",
+   "paye_whole": 25000
+  },
+  {
+   "name": "2026-08 table 2023 resident 447,500",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 447500,
+   "paye": "36250.00",
+   "paye_whole": 36250
+  },
+  {
+   "name": "2026-08 table 2023 resident 485,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 485000,
+   "paye": "47500.00",
+   "paye_whole": 47500
+  },
+  {
+   "name": "2026-08 table 2023 resident 500,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 500000,
+   "paye": "52000.00",
+   "paye_whole": 52000
+  },
+  {
+   "name": "2026-08 table 2023 resident 1,000,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 1000000,
+   "paye": "202000.00",
+   "paye_whole": 202000
+  },
+  {
+   "name": "2026-08 table 2023 resident 10,000,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 10000000,
+   "paye": "2902000.00",
+   "paye_whole": 2902000
+  },
+  {
+   "name": "2026-08 table 2023 resident 50,000,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": true,
+   "monthly_income": 50000000,
+   "paye": "18902000.00",
+   "paye_whole": 18902000
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 0",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 0,
+   "paye": "0.00",
+   "paye_whole": 0
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 100,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 100000,
+   "paye": "10000.00",
+   "paye_whole": 10000
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 235,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 235000,
+   "paye": "23500.00",
+   "paye_whole": 23500
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 300,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 300000,
+   "paye": "30000.00",
+   "paye_whole": 30000
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 335,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 335000,
+   "paye": "33500.00",
+   "paye_whole": 33500
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 372,500",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 372500,
+   "paye": "41000.00",
+   "paye_whole": 41000
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 410,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 410000,
+   "paye": "48500.00",
+   "paye_whole": 48500
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 447,500",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 447500,
+   "paye": "59750.00",
+   "paye_whole": 59750
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 485,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 485000,
+   "paye": "71000.00",
+   "paye_whole": 71000
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 500,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 500000,
+   "paye": "75500.00",
+   "paye_whole": 75500
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 1,000,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 1000000,
+   "paye": "225500.00",
+   "paye_whole": 225500
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 10,000,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 10000000,
+   "paye": "2925500.00",
+   "paye_whole": 2925500
+  },
+  {
+   "name": "2026-08 table 2023 non-resident 50,000,000",
+   "period": "2026-08",
+   "tax_table": "2023",
+   "resident": false,
+   "monthly_income": 50000000,
+   "paye": "18925500.00",
+   "paye_whole": 18925500
+  },
+  {
+   "name": "2026-06 table 2026 resident 0",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 0,
+   "paye": "0.00",
+   "paye_whole": 0
+  },
+  {
+   "name": "2026-06 table 2026 resident 100,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 100000,
+   "paye": "0.00",
+   "paye_whole": 0
+  },
+  {
+   "name": "2026-06 table 2026 resident 235,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 235000,
+   "paye": "0.00",
+   "paye_whole": 0
+  },
+  {
+   "name": "2026-06 table 2026 resident 300,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 300000,
+   "paye": "0.00",
+   "paye_whole": 0
+  },
+  {
+   "name": "2026-06 table 2026 resident 335,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 335000,
+   "paye": "0.00",
+   "paye_whole": 0
+  },
+  {
+   "name": "2026-06 table 2026 resident 372,500",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 372500,
+   "paye": "7500.00",
+   "paye_whole": 7500
+  },
+  {
+   "name": "2026-06 table 2026 resident 410,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 410000,
+   "paye": "15000.00",
+   "paye_whole": 15000
+  },
+  {
+   "name": "2026-06 table 2026 resident 447,500",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 447500,
+   "paye": "24375.00",
+   "paye_whole": 24375
+  },
+  {
+   "name": "2026-06 table 2026 resident 485,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 485000,
+   "paye": "33750.00",
+   "paye_whole": 33750
+  },
+  {
+   "name": "2026-06 table 2026 resident 500,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 500000,
+   "paye": "38250.00",
+   "paye_whole": 38250
+  },
+  {
+   "name": "2026-06 table 2026 resident 1,000,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 1000000,
+   "paye": "188250.00",
+   "paye_whole": 188250
+  },
+  {
+   "name": "2026-06 table 2026 resident 10,000,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 10000000,
+   "paye": "2888250.00",
+   "paye_whole": 2888250
+  },
+  {
+   "name": "2026-06 table 2026 resident 50,000,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": true,
+   "monthly_income": 50000000,
+   "paye": "18888250.00",
+   "paye_whole": 18888250
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 0",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 0,
+   "paye": "0.00",
+   "paye_whole": 0
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 100,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 100000,
+   "paye": "30000.00",
+   "paye_whole": 30000
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 235,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 235000,
+   "paye": "70500.00",
+   "paye_whole": 70500
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 300,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 300000,
+   "paye": "90000.00",
+   "paye_whole": 90000
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 335,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 335000,
+   "paye": "100500.00",
+   "paye_whole": 100500
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 372,500",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 372500,
+   "paye": "111750.00",
+   "paye_whole": 111750
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 410,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 410000,
+   "paye": "123000.00",
+   "paye_whole": 123000
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 447,500",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 447500,
+   "paye": "134250.00",
+   "paye_whole": 134250
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 485,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 485000,
+   "paye": "145500.00",
+   "paye_whole": 145500
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 500,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 500000,
+   "paye": "150000.00",
+   "paye_whole": 150000
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 1,000,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 1000000,
+   "paye": "300000.00",
+   "paye_whole": 300000
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 10,000,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 10000000,
+   "paye": "3000000.00",
+   "paye_whole": 3000000
+  },
+  {
+   "name": "2026-06 table 2026 non-resident 50,000,000",
+   "period": "2026-06",
+   "tax_table": "2026",
+   "resident": false,
+   "monthly_income": 50000000,
+   "paye": "15000000.00",
+   "paye_whole": 15000000
+  }
+ ],
+ "_comment_table": "table_cases: the PAYE table is chosen by the person running payroll, not only by the pay date. tax_table '2023' = the scale from 1 July 2023, '2026' = the scale from 1 July 2026. Each case forces the table against the date (2023 table on a 2026-08 pay date, 2026 table on a 2026-06 pay date), resident and non-resident. PAYE only: NSSF does not depend on the table. Derived from the marginal slices, not from an engine."
 }

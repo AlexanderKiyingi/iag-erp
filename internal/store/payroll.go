@@ -68,23 +68,32 @@ type PayrollRun struct {
 	// Source says which engine produced these figures: 'computed' when this
 	// service derived them, 'external' when they arrived already calculated.
 	// A payslip that has to be explained later needs to know which.
-	Source               string     `json:"source"`
-	SourceEngine         string     `json:"source_engine"`
+	Source       string `json:"source"`
+	SourceEngine string `json:"source_engine"`
 	// ChainStage is which approval desk the run is sitting at while it is still
 	// a draft. Empty means it never went through them -- true of every run
 	// created before the chain existed, and of any created by another client.
-	ChainStage           string     `json:"chain_stage"`
+	ChainStage string `json:"chain_stage"`
 	// Attrs is how the run was computed, as the client that computed it
 	// recorded: per-employee overrides, the default working days assumed, the
 	// payslip ids produced. The totals are NOT here -- they are columns, and a
 	// second copy arriving from a client could disagree with the payslips it is
 	// meant to summarise.
-	Attrs                map[string]any `json:"attrs"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
+	Attrs     map[string]any `json:"attrs"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
 	// Skipped names the employees left out and why. A run that silently covered
 	// fewer people than the roster would be indistinguishable from a correct one.
 	Skipped []PayrollSkip `json:"skipped,omitempty"`
+	// TaxTable is the PAYE table the run was computed with ("2023", "2026");
+	// TaxTableDefault is the one its dates would have picked. TaxTableSource
+	// says who chose: "finance" (Finance's setting) or "pay_date" (Finance has
+	// not set one, or has never been heard from). TaxTableReadAt is when this
+	// service last received Finance's setting, when the run used it.
+	TaxTable        string     `json:"tax_table"`
+	TaxTableDefault string     `json:"tax_table_default"`
+	TaxTableSource  string     `json:"tax_table_source"`
+	TaxTableReadAt  *time.Time `json:"tax_table_read_at,omitempty"`
 }
 
 // PayrollSkip is one employee the run could not pay, and the reason.
@@ -98,13 +107,16 @@ type Payslip struct {
 	ID     uuid.UUID `json:"id"`
 	RunID  uuid.UUID `json:"run_id"`
 	Period string    `json:"period"`
+	// TaxTable is the PAYE table this payslip's tax was computed with.
+	TaxTable string `json:"tax_table"`
 	ComputedPayslip
 }
 
 const payrollRunColumns = `id, run_ref, period, status, currency, employee_count,
 	gross, taxable_gross, paye, nssf_employee, nssf_employer, other_deductions, net,
 	created_by_employee_no, approved_by_employee_no, approved_at, posted_at, notes,
-	source, source_engine, chain_stage, attrs, created_at, updated_at`
+	source, source_engine, chain_stage, attrs, created_at, updated_at,
+	tax_table, tax_table_default, tax_table_source, tax_table_read_at`
 
 func scanPayrollRun(row pgx.Row) (*PayrollRun, error) {
 	var r PayrollRun
@@ -113,7 +125,8 @@ func scanPayrollRun(row pgx.Row) (*PayrollRun, error) {
 		&r.Gross, &r.TaxableGross, &r.PAYE, &r.NSSFEmployee, &r.NSSFEmployer,
 		&r.OtherDeductions, &r.Net, &r.CreatedByEmployeeNo, &r.ApprovedByEmployeeNo,
 		&r.ApprovedAt, &r.PostedAt, &r.Notes, &r.Source, &r.SourceEngine,
-		&r.ChainStage, &attrs, &r.CreatedAt, &r.UpdatedAt)
+		&r.ChainStage, &attrs, &r.CreatedAt, &r.UpdatedAt,
+		&r.TaxTable, &r.TaxTableDefault, &r.TaxTableSource, &r.TaxTableReadAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -141,6 +154,9 @@ type payrollEmployee struct {
 // reworked as timesheets and allowances land, and keeping every intermediate
 // attempt would leave nobody able to say which draft was the one under review.
 // A posted period is refused outright.
+//
+// The PAYE table is Finance's to define: the run takes the setting Finance last
+// sent (see TaxTableFor); without one the period's date picks it.
 func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdBy, notes string, attrs map[string]any) (*PayrollRun, error) {
 	periodStart, periodEnd, err := PeriodBounds(period)
 	if err != nil {
@@ -160,12 +176,14 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 		return nil, ErrPeriodAlreadyPosted
 	}
 
-	bands, err := s.LoadTaxBands(ctx, PayrollScheme, periodEnd)
+	choice, err := s.TaxTableFor(ctx, PayrollScheme, periodEnd)
 	if err != nil {
 		return nil, err
 	}
-	if len(bands) == 0 {
-		return nil, fmt.Errorf("no %s tax bands effective on %s", PayrollScheme, periodEnd.Format("2006-01-02"))
+	taxTable, defaultTable := choice.Table, choice.Default
+	bands, err := s.LoadTaxBandsForTable(ctx, PayrollScheme, taxTable)
+	if err != nil {
+		return nil, err
 	}
 	rates, err := s.LoadStatutoryRates(ctx, periodEnd)
 	if err != nil {
@@ -215,10 +233,11 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 	}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO erp_payroll_runs
-			(run_ref, period, status, currency, created_by_employee_no, notes, attrs)
-		VALUES ($1, $2, 'draft', $3, NULLIF($4,''), $5, $6)
+			(run_ref, period, status, currency, created_by_employee_no, notes, attrs,
+			 tax_table, tax_table_default, tax_table_source, tax_table_read_at)
+		VALUES ($1, $2, 'draft', $3, NULLIF($4,''), $5, $6, $7, $8, $9, $10)
 		RETURNING id`, run.RunRef, period, currency, createdBy, notes,
-		marshalAttrs(attrs)).Scan(&run.ID); err != nil {
+		marshalAttrs(attrs), taxTable, defaultTable, choice.Source, choice.ReadAt).Scan(&run.ID); err != nil {
 		return nil, err
 	}
 
@@ -257,7 +276,7 @@ func (s *Store) CreatePayrollRun(ctx context.Context, period, currency, createdB
 			Statutory:       rates,
 		})
 
-		if err := s.insertPayslipTx(ctx, tx, run.ID, emp.id, slip); err != nil {
+		if err := s.insertPayslipTx(ctx, tx, run.ID, emp.id, taxTable, slip); err != nil {
 			return nil, err
 		}
 
@@ -429,20 +448,20 @@ func (s *Store) unpaidLeaveDaysInPeriod(ctx context.Context, employeeID uuid.UUI
 	return total, totalCalendar, nil
 }
 
-func (s *Store) insertPayslipTx(ctx context.Context, tx pgx.Tx, runID, employeeID uuid.UUID, slip ComputedPayslip) error {
+func (s *Store) insertPayslipTx(ctx context.Context, tx pgx.Tx, runID, employeeID uuid.UUID, taxTable string, slip ComputedPayslip) error {
 	var payslipID uuid.UUID
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO erp_payslips (run_id, employee_id, employee_no, employee_name, department_code,
 			currency, basic, earned_basic, allowances, gross, taxable_gross, paye,
 			nssf_employee, nssf_employer, other_deductions, total_deductions, net,
-			working_days, unpaid_leave_days)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+			working_days, unpaid_leave_days, tax_table)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
 		RETURNING id`,
 		runID, employeeID, slip.EmployeeNo, slip.EmployeeName, slip.DepartmentCode,
 		slip.Currency, slip.Basic, slip.EarnedBasic, slip.Allowances, slip.Gross,
 		slip.TaxableGross, slip.PAYE, slip.NSSFEmployee, slip.NSSFEmployer,
 		slip.OtherDeductions, slip.TotalDeductions, slip.Net,
-		slip.WorkingDays, slip.UnpaidLeaveDays).Scan(&payslipID); err != nil {
+		slip.WorkingDays, slip.UnpaidLeaveDays, taxTable).Scan(&payslipID); err != nil {
 		return err
 	}
 	for _, line := range slip.Lines {
@@ -502,7 +521,7 @@ func (s *Store) ListPayrollRuns(ctx context.Context, period, status string, limi
 const payslipColumns = `p.id, p.run_id, r.period, p.employee_no, p.employee_name,
 	p.department_code, p.currency, p.basic, p.earned_basic, p.allowances, p.gross,
 	p.taxable_gross, p.paye, p.nssf_employee, p.nssf_employer, p.other_deductions,
-	p.total_deductions, p.net, p.working_days, p.unpaid_leave_days`
+	p.total_deductions, p.net, p.working_days, p.unpaid_leave_days, p.tax_table`
 
 const payslipFrom = `FROM erp_payslips p
 	JOIN erp_payroll_runs r ON r.id = p.run_id`
@@ -513,7 +532,7 @@ func scanPayslip(row pgx.Row) (*Payslip, error) {
 		&p.DepartmentCode, &p.Currency, &p.Basic, &p.EarnedBasic, &p.Allowances,
 		&p.Gross, &p.TaxableGross, &p.PAYE, &p.NSSFEmployee, &p.NSSFEmployer,
 		&p.OtherDeductions, &p.TotalDeductions, &p.Net, &p.WorkingDays,
-		&p.UnpaidLeaveDays)
+		&p.UnpaidLeaveDays, &p.TaxTable)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
