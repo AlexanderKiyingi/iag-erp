@@ -47,6 +47,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 	if deps.StrictRBAC {
 		v1.Use(appmw.StrictRBAC())
 	}
+	// Every change that succeeds is written to the change trail (change_trail.go).
+	v1.Use(api.changeTrail())
 	{
 		v1.GET("/platform/status", appmw.RequireStaff(), api.PlatformStatus)
 		v1.GET("/bootstrap", appmw.RequirePermission("erp.view_hr_overview"), api.Bootstrap)
@@ -104,6 +106,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/attendance/import", appmw.RequirePermission("erp.change_attendance"), api.ImportAttendance)
 		v1.POST("/attendance/clock-in", appmw.RequirePermission("erp.change_attendance"), api.ClockIn)
 		v1.POST("/attendance/clock-out", appmw.RequirePermission("erp.change_attendance"), api.ClockOut)
+		v1.GET("/attendance/punch-attempts", appmw.RequirePermission("erp.view_attendance"), api.ListPunchAttempts)
+		v1.POST("/attendance/punch-attempts", appmw.RequirePermission("erp.change_attendance"), api.RecordRefusedPunch)
 		v1.DELETE("/attendance/:id", appmw.RequirePermission("erp.change_attendance"), api.DeleteAttendance)
 		v1.POST("/attendance/:id/correct", appmw.RequirePermission("erp.change_attendance"), api.CorrectAttendance)
 		v1.POST("/attendance/:id/undo-correction", appmw.RequirePermission("erp.change_attendance"), api.UndoAttendanceCorrection)
@@ -313,6 +317,10 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/me/attendance", api.MyAttendance)
 		v1.POST("/me/clock-in", api.MyClock(false))
 		v1.POST("/me/clock-out", api.MyClock(true))
+		v1.POST("/me/punch-check", api.MyPunchCheck)
+		v1.POST("/me/punch-attempts", api.RecordMyRefusedPunch)
+		v1.GET("/me/documents", api.MyDocuments)
+		v1.GET("/me/documents/:id", api.DownloadMyDocument)
 		v1.GET("/me/payslips", api.MyPayslips)
 		v1.POST("/me/reviews/:id/sign", api.SignMyReview)
 
@@ -372,6 +380,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/attachments", appmw.RequirePermission("erp.change_hr_records"), api.UploadAttachments)
 		v1.GET("/attachments/:id", appmw.RequirePermission("erp.view_hr_records"), api.DownloadAttachment)
 		v1.DELETE("/attachments/:id", appmw.RequirePermission("erp.change_hr_records"), api.DeleteAttachment)
+		v1.PATCH("/attachments/:id", appmw.RequirePermission("erp.change_hr_records"), api.PublishAttachment)
+		v1.GET("/audit-trail", appmw.RequirePermission("erp.view_hr_records"), api.ListChangeTrail)
 
 		v1.GET("/integrations/status", appmw.RequirePermission("erp.view_hr_overview"), api.IntegrationStatus)
 		v1.POST("/integrations/production-orders/webhook", appmw.RequirePermission("erp.change_production_order"), api.ProductionOrderWebhook)

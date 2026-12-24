@@ -389,12 +389,20 @@ func (a *API) UpsertAttendance(c *gin.Context) {
 	c.JSON(http.StatusOK, item)
 }
 
-func (a *API) ClockIn(c *gin.Context) {
-	var body struct {
-		EmployeeNo string `json:"employee_no" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil {
+// ClockIn and ClockOut punch for a person (erp.change_attendance). The
+// location is checked and the attempt logged; see punch.go.
+func (a *API) ClockIn(c *gin.Context)  { a.hrPunch(c, false) }
+func (a *API) ClockOut(c *gin.Context) { a.hrPunch(c, true) }
+
+func (a *API) hrPunch(c *gin.Context, out bool) {
+	var body punchBody
+	if err := bindJSONCoerced(c, &body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	body.EmployeeNo = strings.TrimSpace(body.EmployeeNo)
+	if body.EmployeeNo == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "employee_no is required"})
 		return
 	}
 	// Clocking in is a claim about where *you* were. A manager correcting a
@@ -403,40 +411,7 @@ func (a *API) ClockIn(c *gin.Context) {
 	if !a.requireSelfOrUnrestricted(c, body.EmployeeNo) {
 		return
 	}
-	suspended, err := a.Store.IsSuspended(c.Request.Context(), body.EmployeeNo)
-	if err != nil {
-		writeStoreError(c, err)
-		return
-	}
-	if suspended {
-		c.JSON(http.StatusConflict, gin.H{"error": "this person is suspended and cannot clock in", "code": "suspended"})
-		return
-	}
-	item, err := a.Store.ClockIn(c.Request.Context(), body.EmployeeNo)
-	if err != nil {
-		writeStoreError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, item)
-}
-
-func (a *API) ClockOut(c *gin.Context) {
-	var body struct {
-		EmployeeNo string `json:"employee_no" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	if !a.requireSelfOrUnrestricted(c, body.EmployeeNo) {
-		return
-	}
-	item, err := a.Store.ClockOut(c.Request.Context(), body.EmployeeNo)
-	if err != nil {
-		writeStoreError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, item)
+	a.punch(c, body.EmployeeNo, out, body, true)
 }
 
 func (a *API) DeleteAttendance(c *gin.Context) {

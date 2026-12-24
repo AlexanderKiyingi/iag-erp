@@ -159,36 +159,18 @@ func (a *API) MyAttendance(c *gin.Context) {
 // MyClock records the caller's own arrival or departure at the server's clock.
 func (a *API) MyClock(out bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		var body punchBody
+		if err := bindOptionalJSON(c, &body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		no, ok := a.meEmployeeNo(c)
 		if !ok {
 			return
 		}
-		ctx := c.Request.Context()
-		if !out {
-			suspended, err := a.Store.IsSuspended(ctx, no)
-			if err != nil {
-				writeStoreError(c, err)
-				return
-			}
-			if suspended {
-				c.JSON(http.StatusConflict, gin.H{"error": "this person is suspended and cannot clock in", "code": "suspended"})
-				return
-			}
-		}
-		var (
-			item *store.AttendanceRecord
-			err  error
-		)
-		if out {
-			item, err = a.Store.ClockOut(ctx, no)
-		} else {
-			item, err = a.Store.ClockIn(ctx, no)
-		}
-		if err != nil {
-			writeStoreError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, item)
+		// The punch is always the caller's own, whatever the body names.
+		body.EmployeeNo = no
+		a.punch(c, no, out, body, false)
 	}
 }
 

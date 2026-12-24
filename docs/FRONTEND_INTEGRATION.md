@@ -60,6 +60,25 @@ Assign users to these groups in auth admin. Users need a token refresh after gra
 
 **`payroll-officer` and `payroll-approver` must be different people.** The service rejects an approval by the employee who prepared the run (`403 self_approval`), so granting both to one person does not defeat it — it just makes payroll unapprovable by that person.
 
+### Clock-in location, the punch log and the change trail
+
+- Every clock-in and clock-out (`/me/clock-*` and `/attendance/clock-*`) is checked here against the
+  sites and blocks (`/hr/sites`, `/hr/blocks`) and route corridors (`/hr/assets`, `_entity`
+  `route-geofences`), by the person's own `site` / `routeGeofence` when their record names one. The
+  answer carries `verification` (`Verified` · `Flagged` · `Outside` · `Unchecked`), `note`, `zone` and
+  `distance_m`, plus the day's own fields as before.
+- `CLOCK_GEOFENCE_ENFORCED=true` refuses a punch that is not `Verified` with `403 outside_geofence`.
+  `override_reason` on `POST /attendance/clock-in|out` (erp.change_attendance) lets it through, naming
+  who overrode; on `/me` it is `403 override_not_allowed`.
+- Every attempt, kept or refused, is in `GET /attendance/punch-attempts?employee_no=&refused=1&from=&to=`
+  (erp.view_attendance). `POST /attendance/punch-attempts` logs a device refusal for somebody else.
+  Rows cannot be edited.
+- `GET /audit-trail?q=&from=&to=` (erp.view_hr_records) is every change that succeeded here: who
+  (`user_name`, `user_email`, `employee_no`), `action`, `area`, `record_label` (never a database id), when.
+  The service writes it; there is no route to write it.
+- `PATCH /attachments/:id` `{"published_to_staff": true|false}` (erp.change_hr_records) puts a file among
+  every member of staff's documents.
+
 ### Staff self-service (`/me`) — no HR permission needed
 
 Ordinary staff hold no `erp.*` codename (auth's `employee` group carries none), so the HR routes above
@@ -73,7 +92,10 @@ always the caller's own; one in the body is ignored. An unlinked sign-in gets `4
 | `GET /me/leave-requests` · `POST /me/leave-requests` | Their own leave; filing always names the caller |
 | `POST /me/leave-requests/:id/cancel` | Withdraw their own pending request (another person's reads as 404) |
 | `GET /me/leave-balance?type=&year=` · `GET /me/leave-types` | Their balance; the leave they can ask for |
-| `GET /me/attendance?date=` · `POST /me/clock-in` · `POST /me/clock-out` | Their own days and punches |
+| `GET /me/attendance?date=` · `POST /me/clock-in` · `POST /me/clock-out` | Their own days and punches. Send `latitude`, `longitude`, `accuracy_m`, `wifi_bssid`: the service checks them (below) |
+| `POST /me/punch-check` | Where the caller's location stands (`verification`, `allowed`, `enforced`, `zone`, `distance_m`, `note`) without punching |
+| `POST /me/punch-attempts` | Log a punch the device refused before sending it (`kind`, `reason`, location) |
+| `GET /me/documents` · `GET /me/documents/:id` | Their own documents: files on their staff record, files they uploaded, and files HR published to all staff. Any other file is 404 |
 | `GET /me/payslips` | Their own payslips |
 | `POST /me/reviews/:id/sign` | Same as `POST /performance/reviews/:id/sign` |
 
