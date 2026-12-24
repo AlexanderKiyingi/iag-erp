@@ -212,6 +212,15 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/celebrations/sent", appmw.RequirePermission("erp.change_hr_records"), api.ListCelebrationsSent)
 		v1.GET("/hr-settings", api.GetHRSettings)
 		v1.PATCH("/hr-settings", appmw.RequirePermission("erp.change_hr_records"), api.SaveHRSettings)
+		// The HR app's own settings (currencies, divisions, payslip items, ...):
+		// read by anyone signed in, changed by HR.
+		v1.GET("/hr-settings/app", api.ListAppSettings)
+		v1.GET("/hr-settings/app/:name", api.GetAppSetting)
+		v1.PUT("/hr-settings/app/:name", appmw.RequirePermission("erp.change_hr_records"), api.PutAppSetting)
+		// Forms a person saved part-way; only they see them.
+		v1.GET("/me/form-drafts", api.ListMyFormDrafts)
+		v1.PUT("/me/form-drafts", api.SaveMyFormDraft)
+		v1.DELETE("/me/form-drafts/:id", api.DeleteMyFormDraft)
 		v1.GET("/hr-settings/changes", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ListSettingChanges)
 		v1.POST("/hr-settings/changes/:id/:action", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ActOnSettingChange)
 		v1.POST("/grievances", appmw.RequirePermission("erp.change_hr_records"), api.RecordGrievance)
