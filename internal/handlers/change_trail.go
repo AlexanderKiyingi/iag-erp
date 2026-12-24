@@ -40,6 +40,30 @@ var trailSkip = map[string]bool{
 	"/api/v1/me/punch-check": true,
 }
 
+/*
+Kinds of module-store row that are not changes anybody made.
+
+The HR app keeps the error reports people ran into (audit-log) in the module
+store, so each one was a POST here and read on the trail as "Created
+documents: Not saved". Its older browser-written history and deleted-records
+rows describe a change; the change itself is already on the trail.
+*/
+var trailSkipKinds = map[string]bool{
+	"audit-log":       true,
+	"history":         true,
+	"deleted-records": true,
+}
+
+// moduleRecordKind is the app's entity marker on a module-store answer.
+func moduleRecordKind(body []byte) string {
+	var m map[string]any
+	if json.Unmarshal(bytes.TrimSpace(body), &m) != nil {
+		return ""
+	}
+	kind, _ := m["_entity"].(string)
+	return strings.TrimSpace(kind)
+}
+
 type trailWriter struct {
 	gin.ResponseWriter
 	buf bytes.Buffer
@@ -84,12 +108,22 @@ func (a *API) changeTrail() gin.HandlerFunc {
 		if route == "" || trailSkip[route] || status < 200 || status >= 300 {
 			return
 		}
+		area := trailArea(c, route)
+		if strings.HasPrefix(route, "/api/v1/hr/:module") {
+			kind := moduleRecordKind(w.buf.Bytes())
+			if trailSkipKinds[kind] {
+				return
+			}
+			if kind != "" {
+				area = humanWord(kind)
+			}
+		}
 		name, email := callerLabel(c)
 		entry := store.ChangeTrailEntry{
 			UserName:    name,
 			UserEmail:   email,
 			Action:      trailAction(c.Request.Method, route),
-			Area:        trailArea(c, route),
+			Area:        area,
 			RecordLabel: trailLabel(w.buf.Bytes()),
 			Method:      c.Request.Method,
 			Route:       route,
