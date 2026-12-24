@@ -19,6 +19,9 @@ type Config struct {
 
 	DatabaseURL string
 	AutoMigrate bool
+	// RedisURL is where the HR app's crash reports are kept (Railway's
+	// private Redis address). Unset: crash reports are refused with 503.
+	RedisURL string
 
 	AuthMode                 string
 	JWTIssuer                string
@@ -131,6 +134,7 @@ func Load() (*Config, error) {
 		PayrollEnabled:           getenv("PAYROLL_ENABLED", "false") == "true",
 		ClockGeofenceEnforced:    getenv("CLOCK_GEOFENCE_ENFORCED", "false") == "true",
 		EmployeeGroupSync:        getenv("EMPLOYEE_GROUP_SYNC", "false") == "true",
+		RedisURL:                 strings.TrimSpace(os.Getenv("REDIS_URL")),
 	}
 
 	interval, err := time.ParseDuration(getenv("EMPLOYEE_GROUP_SYNC_INTERVAL", "15m"))
