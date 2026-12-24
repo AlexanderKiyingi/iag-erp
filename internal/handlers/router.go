@@ -119,6 +119,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/recruitment/requisitions/:id", appmw.RequirePermission("erp.view_recruitment"), api.GetRequisition)
 		v1.POST("/recruitment/requisitions", appmw.RequirePermission("erp.change_recruitment"), api.CreateRequisition)
 		v1.POST("/recruitment/requisitions/:id/status", appmw.RequirePermission("erp.change_recruitment"), api.SetRequisitionStatus)
+		v1.PATCH("/recruitment/requisitions/:id", appmw.RequirePermission("erp.change_recruitment"), api.UpdateRequisition)
 		v1.GET("/recruitment/applications", appmw.RequirePermission("erp.view_recruitment"), api.ListApplications)
 		v1.GET("/recruitment/applications/:id", appmw.RequirePermission("erp.view_recruitment"), api.GetApplication)
 		v1.POST("/recruitment/applications", appmw.RequirePermission("erp.change_recruitment"), api.CreateApplication)
@@ -142,6 +143,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/performance/cycles", appmw.RequirePermission("erp.view_performance"), api.ListReviewCycles)
 		v1.POST("/performance/cycles", appmw.RequirePermission("erp.manage_performance"), api.CreateReviewCycle)
 		v1.POST("/performance/cycles/:id/status", appmw.RequirePermission("erp.manage_performance"), api.SetReviewCycleStatus)
+		v1.PATCH("/performance/cycles/:id", appmw.RequirePermission("erp.manage_performance"), api.UpdateReviewCycle)
 		v1.GET("/performance/reviews", appmw.RequirePermission("erp.view_performance"), api.ListReviews)
 		v1.GET("/performance/reviews/:id", appmw.RequirePermission("erp.view_performance"), api.GetReview)
 		v1.POST("/performance/reviews", appmw.RequirePermission("erp.change_performance"), api.OpenReview)
@@ -186,6 +188,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// Training.
 		v1.GET("/training/courses", appmw.RequirePermission("erp.view_training"), api.ListCourses)
 		v1.POST("/training/courses", appmw.RequirePermission("erp.change_training"), api.CreateCourse)
+		v1.PATCH("/training/courses/:id", appmw.RequirePermission("erp.change_training"), api.UpdateCourse)
 		v1.GET("/training/enrolments", appmw.RequirePermission("erp.view_training"), api.ListEnrolments)
 		v1.POST("/training/enrolments", appmw.RequirePermission("erp.change_training"), api.Enrol)
 		v1.PATCH("/training/enrolments/:id", appmw.RequirePermission("erp.change_training"), api.UpdateEnrolment)

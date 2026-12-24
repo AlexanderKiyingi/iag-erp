@@ -100,10 +100,13 @@ func (s *Store) GetCourse(ctx context.Context, id uuid.UUID) (*TrainingCourse, e
 	return &c, nil
 }
 
-func (s *Store) ListCourses(ctx context.Context, mandatoryOnly bool) ([]TrainingCourse, error) {
+func (s *Store) ListCourses(ctx context.Context, mandatoryOnly, includeInactive bool) ([]TrainingCourse, error) {
 	q := `SELECT id, code, name, provider, description, duration_hours, mandatory,
 	             validity_months, active, created_at
-	      FROM erp_training_courses WHERE active = true`
+	      FROM erp_training_courses WHERE 1=1`
+	if !includeInactive {
+		q += ` AND active = true`
+	}
 	if mandatoryOnly {
 		q += ` AND mandatory = true`
 	}
