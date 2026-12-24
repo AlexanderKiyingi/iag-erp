@@ -257,6 +257,27 @@ func TestChangeTrailIsWrittenByTheService(t *testing.T) {
 	if strings.Join(actions, ",") != "Cancel,Created" {
 		t.Fatalf("trail actions %v, want Cancel,Created", actions)
 	}
+	// An error report the app keeps in the module store is not a change; a
+	// folder is, and is named as one.
+	hrEmail := strings.ToLower(d.no("hr")) + "@example.test"
+	d.call(http.StatusCreated, "hr", "POST", "/hr/documents", m{"_entity": "audit-log", "title": "Not saved"})
+	d.call(http.StatusCreated, "hr", "POST", "/hr/documents", m{"_entity": "history", "action": "Created"})
+	d.call(http.StatusCreated, "hr", "POST", "/hr/documents", m{"_entity": "folders", "name": d.prefix + " Policies"})
+	var areas []string
+	rows, err := d.pool.Query(d.ctx, `SELECT area || ': ' || record_label FROM erp_change_trail WHERE user_email = $1 ORDER BY id`, hrEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var a string
+		_ = rows.Scan(&a)
+		areas = append(areas, a)
+	}
+	rows.Close()
+	if strings.Join(areas, ",") != "Folders: "+d.prefix+" Policies" {
+		t.Fatalf("module-store trail rows %v, want only the folder", areas)
+	}
+
 	if _, err := d.pool.Exec(d.ctx, `DELETE FROM erp_change_trail WHERE user_email = $1`, staffEmail); err == nil {
 		t.Fatal("trail rows could be deleted")
 	}
