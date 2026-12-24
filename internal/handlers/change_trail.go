@@ -122,7 +122,7 @@ func (a *API) changeTrail() gin.HandlerFunc {
 		entry := store.ChangeTrailEntry{
 			UserName:    name,
 			UserEmail:   email,
-			Action:      trailAction(c.Request.Method, route),
+			Action:      trailAction(c.Request.Method, routeWithVerb(c, route)),
 			Area:        area,
 			RecordLabel: trailLabel(w.buf.Bytes()),
 			Method:      c.Request.Method,
@@ -162,6 +162,24 @@ func humanWord(s string) string {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// routeWithVerb puts the request's own step in place of a route that ends in
+// one as a parameter (/staff-requests/:id/:action), so the trail says
+// "Withdraw" rather than ":action".
+func routeWithVerb(c *gin.Context, route string) string {
+	i := strings.LastIndex(route, "/:")
+	if i < 0 || strings.Contains(route[i+2:], "/") {
+		return route
+	}
+	name := route[i+2:]
+	if name == "id" || strings.HasSuffix(name, "_id") || strings.HasSuffix(name, "_no") {
+		return route
+	}
+	if v := strings.TrimSpace(c.Param(name)); v != "" {
+		return route[:i+1] + v
+	}
+	return route
 }
 
 // trailAction says what was done: created, updated, deleted, or the route's

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
@@ -296,6 +297,15 @@ func TestTrailWording(t *testing.T) {
 		if got := trailAction(c.method, c.route); got != c.action {
 			t.Errorf("%s %s: %q, want %q", c.method, c.route, got, c.action)
 		}
+	}
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Params = gin.Params{{Key: "id", Value: uuid.NewString()}, {Key: "action", Value: "withdraw"}}
+	if got := trailAction("POST", routeWithVerb(c, "/api/v1/staff-requests/:id/:action")); got != "Withdraw" {
+		t.Errorf("verb from the route parameter: %q", got)
+	}
+	if got := routeWithVerb(c, "/api/v1/attachments/:id"); got != "/api/v1/attachments/:id" {
+		t.Errorf("an id parameter was put in the route: %q", got)
 	}
 	if got := labelOf(map[string]any{"id": uuid.NewString(), "employee_no": "E1", "first_name": "Ada", "last_name": "Obi"}); got != "Ada Obi (E1)" {
 		t.Errorf("person label %q", got)
