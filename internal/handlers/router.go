@@ -397,6 +397,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			adminRead.GET("/audit-logs", api.ListAPIAuditLogs)
 			adminRead.GET("/monitoring/summary", api.MonitoringSummary)
 			adminRead.GET("/config", api.AdminConfig)
+			adminRead.GET("/settings", gin.WrapF(SettingsRegistry(api.Cfg).Handler()))
 			adminRead.GET("/integrations/calls", api.ListIntegrationCalls)
 			adminRead.POST("/jobs/leave-reconcile", api.ReconcileLeaveStatuses)
 			adminRead.POST("/jobs/birthday-reminders", api.RunBirthdayReminders)
