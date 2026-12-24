@@ -212,6 +212,18 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/celebrations/sent", appmw.RequirePermission("erp.change_hr_records"), api.ListCelebrationsSent)
 		v1.GET("/hr-settings", api.GetHRSettings)
 		v1.PATCH("/hr-settings", appmw.RequirePermission("erp.change_hr_records"), api.SaveHRSettings)
+		// The HR app's own settings (currencies, divisions, payslip items, ...):
+		// read by anyone signed in, changed by HR.
+		v1.GET("/hr-settings/app", api.ListAppSettings)
+		v1.GET("/hr-settings/app/:name", api.GetAppSetting)
+		v1.PUT("/hr-settings/app/:name", appmw.RequirePermission("erp.change_hr_records"), api.PutAppSetting)
+		// Forms a person saved part-way; only they see them.
+		v1.GET("/me/form-drafts", api.ListMyFormDrafts)
+		v1.PUT("/me/form-drafts", api.SaveMyFormDraft)
+		v1.DELETE("/me/form-drafts/:id", api.DeleteMyFormDraft)
+		// The HR app's crash reports: any signed-in person sends theirs; the
+		// list is for admins.
+		v1.POST("/me/crash-reports", api.SaveMyCrashReports)
 		v1.GET("/hr-settings/changes", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ListSettingChanges)
 		v1.POST("/hr-settings/changes/:id/:action", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ActOnSettingChange)
 		v1.POST("/grievances", appmw.RequirePermission("erp.change_hr_records"), api.RecordGrievance)
@@ -249,6 +261,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/finance/staff-payables", finance, api.FinancePayables)
 		v1.POST("/finance/staff-payables/paid", finance, api.RecordFinancePayment)
 		v1.GET("/finance/hr-vouchers", finance, api.PastVouchers)
+		// The PAYE table is Finance's to define; Finance sends it here.
+		v1.PUT("/finance/payroll-tax-table", finance, api.ReceiveTaxTable)
 
 		// Contracts and leaving.
 		v1.GET("/exits", appmw.RequirePermission("erp.view_employee"), api.ListExits)
@@ -345,6 +359,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			v1.GET("/payroll/runs/:id", appmw.RequirePermission("erp.view_payroll"), api.GetPayrollRun)
 			v1.GET("/payroll/runs/:id/payslips", appmw.RequirePermission("erp.view_payroll"), api.ListPayslips)
 			v1.POST("/payroll/runs", appmw.RequirePermission("erp.run_payroll"), api.CreatePayrollRun)
+			v1.GET("/payroll/tax-table", appmw.RequirePermission("erp.view_payroll"), api.GetTaxTable)
 			// Inside the PayrollEnabled group on purpose: the flag also gates listing,
 			// approving and posting, so a run that could be created but never read,
 			// approved or posted would be a write-only hole.
@@ -399,6 +414,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			adminRead.GET("/config", api.AdminConfig)
 			adminRead.GET("/settings", gin.WrapF(SettingsRegistry(api.Cfg).Handler()))
 			adminRead.GET("/integrations/calls", api.ListIntegrationCalls)
+			adminRead.GET("/crash-reports", api.ListCrashReports)
 			adminRead.POST("/jobs/leave-reconcile", api.ReconcileLeaveStatuses)
 			adminRead.POST("/jobs/birthday-reminders", api.RunBirthdayReminders)
 		}

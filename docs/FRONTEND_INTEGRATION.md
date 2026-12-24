@@ -36,7 +36,7 @@ All requests require `Authorization: Bearer <JWT>` except `/health` and `/ready`
 | Compensation | `GET|PUT /employees/:employee_no/compensation`, `GET .../compensation/history` |
 | Pay components | `GET|POST /employees/:employee_no/pay-components`, `DELETE .../pay-components/:component_id` |
 | Payslips (self-service) | `GET /employees/:employee_no/payslips` |
-| Payroll | `GET|POST /payroll/runs`, `GET /payroll/runs/:id`, `GET /payroll/runs/:id/payslips`, `POST /payroll/runs/:id/{approve,post,cancel}`, `GET /payroll/components` |
+| Payroll | `GET|POST /payroll/runs`, `GET /payroll/runs/:id`, `GET /payroll/runs/:id/payslips`, `POST /payroll/runs/:id/{approve,post,cancel}`, `GET /payroll/tax-table`, `GET /payroll/components` |
 | Recruitment | `GET|POST /recruitment/requisitions`, `POST /recruitment/requisitions/:id/status`, `GET|POST /recruitment/applications`, `PATCH /recruitment/applications/:id` (rating, source), `POST /recruitment/applications/:id/{advance,hire}` |
 | Onboarding / offboarding | `GET /checklist-templates`, `GET|POST /checklists`, `GET /checklists/:id`, `POST /checklists/:id/{complete,cancel}`, `POST /checklist-items/:item_id/status` |
 | Performance | `GET|POST /performance/cycles`, `POST /performance/cycles/:id/status`, `GET|POST /performance/reviews`, `POST /performance/reviews/:id/advance`, `GET|POST /performance/goals`, `PATCH /performance/goals/:id`, `POST /performance/reviews/:id/{sign,remind}`, `GET|POST /performance/kpis`, `PATCH /performance/kpis/:id`, `POST /performance/kpis/:id/readings` |
@@ -162,6 +162,8 @@ They answer different questions and will differ mid-year; that is correct, not a
 ### Payroll lifecycle
 
 `POST /payroll/runs {period: "2026-07"}` → **draft** → `POST /payroll/runs/:id/approve` → **approved** → `POST /payroll/runs/:id/post` → **posted**.
+
+The PAYE table is defined by Finance, not chosen per run. Finance sends it with its own service sign-in (`PUT /finance/payroll-tax-table {tax_table: "2023"|"2026"|"", effective_from?, set_by, set_at}`); this service keeps the last value it received, so payroll still runs if Finance is unreachable. `GET /payroll/tax-table?period=YYYY-MM` (`erp.view_payroll`) answers `{tax_table, tax_table_default, source: "finance"|"pay_date", read_at, setting}` — `pay_date` means Finance has not set one (or the period is before its effective date) and the date rule applies. Every run stores `tax_table`, `tax_table_default`, `tax_table_source`, `tax_table_read_at`, and every payslip its `tax_table` (migration 038). `POST /payroll/runs` takes no table.
 
 - Recomputing a period replaces its draft. A posted period is refused (`409 period_posted`).
 - The draft response carries `skipped[]` — employees with no compensation record, who were left out. Show it; a run that quietly covered fewer people looks identical to a correct one.
