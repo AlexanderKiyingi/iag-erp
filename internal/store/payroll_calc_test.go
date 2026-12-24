@@ -134,9 +134,9 @@ func TestComputePayslipSalaryOnly(t *testing.T) {
 	slip := ComputePayslip(PayslipInput{
 		EmployeeNo:   "EMP-001",
 		MonthlyBasic: 1000000,
-		WorkingDays:  22,
-		Bands:        ugBands(),
-		Statutory:    nssf(),
+		WorkingDays:  22, ProRata: ProRataWorkingDays,
+		Bands:     ugBands(),
+		Statutory: nssf(),
 	})
 
 	if slip.Gross != 1000000 {
@@ -160,7 +160,7 @@ func TestComputePayslipSalaryOnly(t *testing.T) {
 func TestComputePayslipNonTaxableAllowanceIsExcludedFromPAYE(t *testing.T) {
 	withTaxable := ComputePayslip(PayslipInput{
 		MonthlyBasic: 1000000,
-		WorkingDays:  22,
+		WorkingDays:  22, ProRata: ProRataWorkingDays,
 		Components: []PayComponent{
 			{Code: "HOUSING", Name: "Housing", Kind: "earning", Amount: 200000, Taxable: true, Pensionable: true},
 		},
@@ -169,7 +169,7 @@ func TestComputePayslipNonTaxableAllowanceIsExcludedFromPAYE(t *testing.T) {
 	})
 	withExempt := ComputePayslip(PayslipInput{
 		MonthlyBasic: 1000000,
-		WorkingDays:  22,
+		WorkingDays:  22, ProRata: ProRataWorkingDays,
 		Components: []PayComponent{
 			{Code: "AIRTIME", Name: "Airtime", Kind: "earning", Amount: 200000, Taxable: false, Pensionable: false},
 		},
@@ -194,11 +194,11 @@ func TestComputePayslipNonTaxableAllowanceIsExcludedFromPAYE(t *testing.T) {
 
 func TestComputePayslipUnpaidLeaveReducesPay(t *testing.T) {
 	full := ComputePayslip(PayslipInput{
-		MonthlyBasic: 2200000, WorkingDays: 22,
+		MonthlyBasic: 2200000, WorkingDays: 22, ProRata: ProRataWorkingDays,
 		Bands: ugBands(), Statutory: nssf(),
 	})
 	withUnpaid := ComputePayslip(PayslipInput{
-		MonthlyBasic: 2200000, WorkingDays: 22, UnpaidLeaveDays: 2,
+		MonthlyBasic: 2200000, WorkingDays: 22, ProRata: ProRataWorkingDays, UnpaidLeaveDays: 2,
 		Bands: ugBands(), Statutory: nssf(),
 	})
 
@@ -220,7 +220,7 @@ func TestComputePayslipUnpaidLeaveReducesPay(t *testing.T) {
 // Unpaid leave longer than the month must not turn the basic negative.
 func TestComputePayslipUnpaidLeaveClampedToPeriod(t *testing.T) {
 	slip := ComputePayslip(PayslipInput{
-		MonthlyBasic: 1000000, WorkingDays: 22, UnpaidLeaveDays: 40,
+		MonthlyBasic: 1000000, WorkingDays: 22, ProRata: ProRataWorkingDays, UnpaidLeaveDays: 40,
 		Bands: ugBands(), Statutory: nssf(),
 	})
 	if slip.EarnedBasic != 0 {
@@ -234,7 +234,7 @@ func TestComputePayslipUnpaidLeaveClampedToPeriod(t *testing.T) {
 func TestComputePayslipDeductionsAndBalance(t *testing.T) {
 	slip := ComputePayslip(PayslipInput{
 		MonthlyBasic: 1500000,
-		WorkingDays:  22,
+		WorkingDays:  22, ProRata: ProRataWorkingDays,
 		Components: []PayComponent{
 			{Code: "TRANSPORT", Name: "Transport", Kind: "earning", Amount: 150000, Taxable: true, Pensionable: true},
 			{Code: "LOAN", Name: "Staff loan", Kind: "deduction", Amount: 100000},
@@ -285,5 +285,95 @@ func TestPeriodBounds(t *testing.T) {
 	}
 	if _, _, err := PeriodBounds("February 2026"); err == nil {
 		t.Fatal("expected an error for a non-YYYY-MM period")
+	}
+}
+
+// Payroll is in whole shillings, half up (the same as Finance and the HR app).
+func TestRoundShillingsHalfUp(t *testing.T) {
+	for _, c := range []struct{ in, want float64 }{
+		{0.49, 0}, {0.5, 1}, {1.5, 2}, {2.5, 3}, {50000.4, 50000}, {50000.5, 50001}, {0, 0},
+	} {
+		if got := roundShillings(c.in); got != c.want {
+			t.Errorf("roundShillings(%v) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
+// Fractions in the inputs come out as whole shillings, and the slip still foots:
+// net = gross − whole-shilling deductions, every line whole.
+func TestComputePayslipWholeShillings(t *testing.T) {
+	slip := ComputePayslip(PayslipInput{
+		MonthlyBasic: 1234567.4, WorkingDays: 22, ProRata: ProRataWorkingDays, UnpaidLeaveDays: 3,
+		Components: []PayComponent{
+			{Code: "T", Name: "Transport", Kind: "earning", Amount: 150000.6, Taxable: true, Pensionable: true},
+			{Code: "LOAN", Name: "Loan", Kind: "deduction", Amount: 99999.5},
+		},
+		Bands: ugBands(), Statutory: nssf(),
+	})
+	whole := func(name string, v float64) {
+		if v != math.Round(v) {
+			t.Errorf("%s = %v, want whole shillings", name, v)
+		}
+	}
+	for name, v := range map[string]float64{
+		"basic": slip.Basic, "earned": slip.EarnedBasic, "allowances": slip.Allowances, "gross": slip.Gross,
+		"taxable": slip.TaxableGross, "paye": slip.PAYE, "nssf ee": slip.NSSFEmployee, "nssf er": slip.NSSFEmployer,
+		"other": slip.OtherDeductions, "deductions": slip.TotalDeductions, "net": slip.Net,
+	} {
+		whole(name, v)
+	}
+	for _, l := range slip.Lines {
+		whole(l.ComponentCode, l.Amount)
+	}
+	if slip.Net != slip.Gross-slip.PAYE-slip.NSSFEmployee-slip.OtherDeductions {
+		t.Errorf("net %v != gross − deductions", slip.Net)
+	}
+	if slip.OtherDeductions != 100000 || slip.Allowances != 150001 {
+		t.Errorf("components not rounded per line: other %v allowances %v", slip.OtherDeductions, slip.Allowances)
+	}
+}
+
+// The pro-rata methods. fixed_30 is IAG's rule (decision 2026-12-22) and must
+// match Finance's engine and the HR app to the shilling; the shared cases in
+// testdata/paye_cases.json check the same figures against the database bands.
+func TestEarnedBasicByMethod(t *testing.T) {
+	base := PayslipInput{MonthlyBasic: 1234567, WorkingDays: 22, CalendarDays: 31}
+	cases := []struct {
+		name   string
+		method string
+		unpaid float64 // working days
+		cal    float64 // calendar days
+		want   float64
+	}{
+		{"fixed_30 default, no leave pays the basic itself", "", 0, 0, 1234567},
+		{"fixed_30 explicit", ProRataFixed30, 0, 0, 1234567},
+		{"fixed_30 10 calendar days", ProRataFixed30, 5, 10, 823040}, // 41,152 x 20
+		{"fixed_30 half day", ProRataFixed30, 0, 2.5, 1131680},       // 41,152 x 27.5 = 1,131,680
+		{"fixed_30 more unpaid than the month pays nothing", ProRataFixed30, 0, 45, 0},
+		{"fixed_30 ignores the length of the month", ProRataFixed30, 0, 1, 1193408}, // 41,152 x 29
+		{"calendar_days uses the 31 days of the month", ProRataCalendarDays, 0, 1, 1234567 - 39825},
+		{"working_days is basic x (22-3)/22", ProRataWorkingDays, 3, 4, 0},
+	}
+	cases[6].want = roundShillings(float64(roundShillings(1234567.0/31)) * 30)
+	cases[7].want = roundShillings(1234567.0 * 19 / 22)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := base
+			in.ProRata, in.UnpaidLeaveDays, in.UnpaidCalendar = tc.method, tc.unpaid, tc.cal
+			if got := earnedBasic(in); got != tc.want {
+				t.Fatalf("earned basic = %.2f, want %.2f", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidProRata(t *testing.T) {
+	for _, m := range []string{"", "fixed_30", "working_days", "calendar_days"} {
+		if !ValidProRata(m) {
+			t.Errorf("%q should be valid", m)
+		}
+	}
+	if ValidProRata("fixed_31") {
+		t.Error("fixed_31 should be refused")
 	}
 }

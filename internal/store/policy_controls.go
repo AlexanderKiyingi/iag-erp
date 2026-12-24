@@ -44,6 +44,9 @@ type settingRates struct {
 	NightAllowance     float64         `json:"night_allowance"`
 	PerDiem            []PerDiemRate   `json:"per_diem"`
 	Allowances         []AllowanceType `json:"allowances"`
+	// PayrollProRata changes what everyone is paid for a month with unpaid
+	// leave, so it is confirmed by Finance like the money rates.
+	PayrollProRata string `json:"payroll_pro_rata"`
 }
 
 func limitsOf(h HRSettings) settingLimits {
@@ -52,7 +55,7 @@ func limitsOf(h HRSettings) settingLimits {
 
 func ratesOf(h HRSettings) settingRates {
 	return settingRates{OvertimeMultiplier: h.OvertimeMultiplier, RestDayMultiplier: h.RestDayMultiplier,
-		NightAllowance: h.NightAllowance, PerDiem: h.PerDiem, Allowances: h.Allowances}
+		NightAllowance: h.NightAllowance, PerDiem: h.PerDiem, Allowances: h.Allowances, PayrollProRata: h.PayrollProRata}
 }
 
 // SettingChange is a change to limits or rates waiting for, or given, a decision.
@@ -145,6 +148,10 @@ func (s *Store) ProposeHRSettings(ctx context.Context, in HRSettings, actor stri
 			return err
 		}
 		next := in
+		if next.PayrollProRata == "" {
+			next.PayrollProRata = current.PayrollProRata // an omitted field is no change
+		}
+		in = next
 		propose := func(kind string, was, want any) error {
 			if sameJSON(was, want) {
 				return nil
@@ -173,6 +180,7 @@ func (s *Store) ProposeHRSettings(ctx context.Context, in HRSettings, actor stri
 		next.DirectorAbove, next.FinanceLoanAbove = current.DirectorAbove, current.FinanceLoanAbove
 		next.OvertimeMultiplier, next.RestDayMultiplier, next.NightAllowance = current.OvertimeMultiplier, current.RestDayMultiplier, current.NightAllowance
 		next.PerDiem, next.Allowances = current.PerDiem, current.Allowances
+		next.PayrollProRata = current.PayrollProRata
 		return saveSettings(ctx, tx, next)
 	})
 	if err != nil {

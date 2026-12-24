@@ -830,3 +830,37 @@ func TestPolicyControls(t *testing.T) {
 		}
 	}
 }
+
+// How unpaid leave reduces pay is a company setting: IAG's default is the
+// fixed 30-day method (decision 2026-12-22), and changing it changes net pay,
+// so Finance confirms a change.
+func TestPayrollProRataSetting(t *testing.T) {
+	d := newDesks(t)
+	d.setRates()
+	d.sql(`DELETE FROM erp_hr_setting_changes`)
+	s := d.call(200, "hr", "GET", "/hr-settings", nil)
+	if s["payroll_pro_rata"] != "fixed_30" {
+		t.Fatalf("default method = %v, want fixed_30", s["payroll_pro_rata"])
+	}
+	// A body that leaves the field out is no change, and proposes nothing.
+	delete(s, "payroll_pro_rata")
+	if got := d.call(200, "hr", "PATCH", "/hr-settings", s); got["payroll_pro_rata"] != "fixed_30" || len(got["pending"].([]any)) != 0 {
+		t.Fatalf("omitted field: %v pending %v", got["payroll_pro_rata"], got["pending"])
+	}
+	s["payroll_pro_rata"] = "fixed_31"
+	d.call(400, "hr", "PATCH", "/hr-settings", s)
+	s["payroll_pro_rata"] = "working_days"
+	saved := d.call(200, "hr", "PATCH", "/hr-settings", s)
+	if saved["payroll_pro_rata"] != "fixed_30" {
+		t.Fatalf("the method changed before Finance confirmed: %v", saved["payroll_pro_rata"])
+	}
+	pending := saved["pending"].([]any)
+	if len(pending) != 1 || pending[0].(m)["kind"] != "rates" {
+		t.Fatalf("pending = %v", pending)
+	}
+	id := pending[0].(m)["id"].(string)
+	d.call(403, "hr", "POST", "/hr-settings/changes/"+id+"/decide", m{"approve": true})
+	if got := d.call(200, "finance", "POST", "/hr-settings/changes/"+id+"/decide", m{"approve": true}); got["payroll_pro_rata"] != "working_days" {
+		t.Fatalf("after Finance: %v", got["payroll_pro_rata"])
+	}
+}

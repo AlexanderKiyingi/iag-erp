@@ -219,6 +219,11 @@ type HRSettings struct {
 	PayDay string `json:"pay_day"`
 	// ProbationDays is how long a new starter is on probation; 0 until HR sets it.
 	ProbationDays int `json:"probation_days"`
+	// PayrollProRata is how unpaid leave reduces basic pay: "fixed_30" (the
+	// IAG rule, decision 2026-12-22: basic ÷ 30 a day in every month),
+	// "working_days" or "calendar_days". Changing it changes net pay, so Finance
+	// confirms a change (see settingRates).
+	PayrollProRata string `json:"payroll_pro_rata"`
 }
 
 // Rates start at zero, and a claim for something without a rate is refused
@@ -226,7 +231,7 @@ type HRSettings struct {
 // the director need not see, they see everything.
 func defaultHRSettings() HRSettings {
 	return HRSettings{
-		OvertimeMultiplier: 1.5, RestDayMultiplier: 2, AccountDays: 5,
+		PayrollProRata: ProRataFixed30, OvertimeMultiplier: 1.5, RestDayMultiplier: 2, AccountDays: 5,
 		PerDiem: []PerDiemRate{{Zone: "Kampala and large towns"}, {Zone: "Other districts"}, {Zone: "East Africa"}, {Zone: "Rest of the world"}},
 		Allowances: []AllowanceType{
 			{Name: "Food allowance", Basis: "rate", Unit: "day", Taxed: true},
@@ -278,6 +283,9 @@ func (in HRSettings) check() error {
 	if in.OvertimeMultiplier < 1 || in.RestDayMultiplier < 1 || in.NightAllowance < 0 || in.AccountDays < 1 ||
 		in.AccountDays > 60 || in.DirectorAbove < 0 || in.FinanceLoanAbove < 0 ||
 		len(in.PerDiem) == 0 || len(in.Allowances) == 0 || len(in.Shifts) == 0 {
+		return ErrBadInput
+	}
+	if !ValidProRata(in.PayrollProRata) {
 		return ErrBadInput
 	}
 	if in.ProbationDays < 0 || in.ProbationDays > 365 {
