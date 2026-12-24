@@ -60,6 +60,27 @@ Assign users to these groups in auth admin. Users need a token refresh after gra
 
 **`payroll-officer` and `payroll-approver` must be different people.** The service rejects an approval by the employee who prepared the run (`403 self_approval`), so granting both to one person does not defeat it — it just makes payroll unapprovable by that person.
 
+### Staff self-service (`/me`) — no HR permission needed
+
+Ordinary staff hold no `erp.*` codename (auth's `employee` group carries none), so the HR routes above
+— and the gateway's any-of HR pre-filter in front of them — refuse them. These routes need only a sign-in
+linked to a staff record (by `user_id`, or by email for a record with no login yet). The employee number is
+always the caller's own; one in the body is ignored. An unlinked sign-in gets `403 employee_link_required`.
+
+| Route | Does |
+|-------|------|
+| `GET /me/employee` | The caller's own staff record |
+| `GET /me/leave-requests` · `POST /me/leave-requests` | Their own leave; filing always names the caller |
+| `POST /me/leave-requests/:id/cancel` | Withdraw their own pending request (another person's reads as 404) |
+| `GET /me/leave-balance?type=&year=` · `GET /me/leave-types` | Their balance; the leave they can ask for |
+| `GET /me/attendance?date=` · `POST /me/clock-in` · `POST /me/clock-out` | Their own days and punches |
+| `GET /me/payslips` | Their own payslips |
+| `POST /me/reviews/:id/sign` | Same as `POST /performance/reviews/:id/sign` |
+
+Also open to every signed-in person: `/me/desk` and the rest of `/me/*`, `/staff-requests` (the store decides
+per caller), `GET /hr-settings`, `GET /staff-payments/mode`. The gateway lets exactly these through on
+sign-in plus `platform.access_erp`.
+
 ### Record-level access (`HR_SCOPE_ENFORCED`)
 
 A permission says which *kind* of record you may touch. Scoping says *which* records.

@@ -301,6 +301,20 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.DELETE("/me/reports/:id", api.DeleteSavedReport)
 		v1.POST("/me/report-schedules", api.ScheduleReport)
 		v1.DELETE("/me/report-schedules/:id", api.DeleteReportSchedule)
+		// Staff self-service (me_self.go): the caller's own record, leave,
+		// days and payslips with no HR permission. The employee number is
+		// always the caller's own, never read from the request.
+		v1.GET("/me/employee", api.MyEmployee)
+		v1.GET("/me/leave-requests", api.MyLeaveRequests)
+		v1.POST("/me/leave-requests", api.CreateMyLeaveRequest)
+		v1.POST("/me/leave-requests/:id/cancel", api.CancelMyLeaveRequest)
+		v1.GET("/me/leave-balance", api.MyLeaveBalance)
+		v1.GET("/me/leave-types", api.MyLeaveTypes)
+		v1.GET("/me/attendance", api.MyAttendance)
+		v1.POST("/me/clock-in", api.MyClock(false))
+		v1.POST("/me/clock-out", api.MyClock(true))
+		v1.GET("/me/payslips", api.MyPayslips)
+		v1.POST("/me/reviews/:id/sign", api.SignMyReview)
 
 		// The generic JSONB module store. Still serves the modules that have
 		// not been promoted to a schema (shifts, helpdesk, documents, assets,
