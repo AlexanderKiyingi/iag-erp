@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"github.com/jackc/pgx/v5/pgconn"
+	"iag-erp/backend/internal/crashstore"
 	"log"
 	"net/http"
 	"strings"
@@ -30,6 +31,8 @@ type API struct {
 	Pool   *pgxpool.Pool
 	// Warehouse is the store, for issuing items to staff from inventory.
 	Warehouse *warehouse.Client
+	// Crash keeps the HR app's crash reports (Redis; unset answers 503).
+	Crash *crashstore.Store
 }
 
 func (a *API) Health(c *gin.Context) {

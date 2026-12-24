@@ -221,6 +221,9 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/me/form-drafts", api.ListMyFormDrafts)
 		v1.PUT("/me/form-drafts", api.SaveMyFormDraft)
 		v1.DELETE("/me/form-drafts/:id", api.DeleteMyFormDraft)
+		// The HR app's crash reports: any signed-in person sends theirs; the
+		// list is for admins.
+		v1.POST("/me/crash-reports", api.SaveMyCrashReports)
 		v1.GET("/hr-settings/changes", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ListSettingChanges)
 		v1.POST("/hr-settings/changes/:id/:action", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ActOnSettingChange)
 		v1.POST("/grievances", appmw.RequirePermission("erp.change_hr_records"), api.RecordGrievance)
@@ -410,6 +413,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			adminRead.GET("/monitoring/summary", api.MonitoringSummary)
 			adminRead.GET("/config", api.AdminConfig)
 			adminRead.GET("/integrations/calls", api.ListIntegrationCalls)
+			adminRead.GET("/crash-reports", api.ListCrashReports)
 			adminRead.POST("/jobs/leave-reconcile", api.ReconcileLeaveStatuses)
 			adminRead.POST("/jobs/birthday-reminders", api.RunBirthdayReminders)
 		}
