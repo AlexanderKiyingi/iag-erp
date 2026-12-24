@@ -174,16 +174,16 @@ func checkConstraintCovers(sql, column string, states map[string][]string) bool 
 	return false
 }
 
-// seededPAYEBands pulls the UG_PAYE_MONTHLY VALUES block out of migration 010.
+// seededPAYEBands pulls the UG_PAYE_MONTHLY VALUES block out of a migration.
 //
 // The payroll arithmetic is unit-tested against a restated copy of this scale.
 // Reading the real one here is what stops the two drifting apart: an edit to the
 // seed that nobody mirrors into the arithmetic tests fails on the next run.
-func seededPAYEBands(t *testing.T) [][5]float64 {
+func seededPAYEBands(t *testing.T, file string) [][5]float64 {
 	t.Helper()
-	body, err := migrations.FS.ReadFile("010_payroll.sql")
+	body, err := migrations.FS.ReadFile(file)
 	if err != nil {
-		t.Fatalf("read 010_payroll.sql: %v", err)
+		t.Fatalf("read %s: %v", file, err)
 	}
 	// (seq, lower, upper|NULL, rate, base_tax)
 	row := regexp.MustCompile(`\(\s*(\d+),\s*([\d.]+),\s*(NULL|[\d.]+),\s*([\d.]+),\s*([\d.]+)\s*\)`)
@@ -204,10 +204,17 @@ func seededPAYEBands(t *testing.T) [][5]float64 {
 	return out
 }
 
+// Every seeded scale: the 2023 one and the one in force from 1 July 2026.
 func TestSeededPAYEBandsAreContinuous(t *testing.T) {
-	bands := seededPAYEBands(t)
+	for _, file := range []string{"010_payroll.sql", "036_paye_bands_2026.sql"} {
+		t.Run(file, func(t *testing.T) { checkPAYEScale(t, seededPAYEBands(t, file)) })
+	}
+}
+
+func checkPAYEScale(t *testing.T, bands [][5]float64) {
+	t.Helper()
 	if len(bands) != 5 {
-		t.Fatalf("parsed %d PAYE bands from migration 010, want 5", len(bands))
+		t.Fatalf("parsed %d PAYE bands, want 5", len(bands))
 	}
 
 	// The scale must start at zero, or income below the first band is untaxed

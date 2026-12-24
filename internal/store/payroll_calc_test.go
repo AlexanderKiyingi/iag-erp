@@ -19,6 +19,43 @@ func ugBands() []TaxBand {
 	}
 }
 
+// ugBands2026 is the scale in force from 1 July 2026 (migration 030).
+func ugBands2026() []TaxBand {
+	f := func(v float64) *float64 { return &v }
+	return []TaxBand{
+		{Seq: 1, LowerBound: 0, UpperBound: f(335000), Rate: 0.00, BaseTax: 0},
+		{Seq: 2, LowerBound: 335000, UpperBound: f(410000), Rate: 0.20, BaseTax: 0},
+		{Seq: 3, LowerBound: 410000, UpperBound: f(485000), Rate: 0.25, BaseTax: 15000},
+		{Seq: 4, LowerBound: 485000, UpperBound: f(10000000), Rate: 0.30, BaseTax: 33750},
+		{Seq: 5, LowerBound: 10000000, UpperBound: nil, Rate: 0.40, BaseTax: 2888250},
+	}
+}
+
+func TestComputePAYEBands2026(t *testing.T) {
+	cases := []struct {
+		name       string
+		chargeable float64
+		want       float64
+	}{
+		{"old threshold is now untaxed", 300000, 0},
+		{"at threshold", 335000, 0},
+		{"20% band", 400000, 13000},                 // 20% of 65,000
+		{"top of 20% band", 410000, 15000},          // 20% of 75,000
+		{"25% band", 450000, 25000},                 // 15,000 + 25% of 40,000
+		{"top of 25% band", 485000, 33750},          // 15,000 + 25% of 75,000
+		{"30% band", 1000000, 188250},               // 33,750 + 30% of 515,000
+		{"top of 30% band", 10000000, 2888250},      // 33,750 + 30% of 9,515,000
+		{"additional rate band", 12000000, 3688250}, // 2,888,250 + 40% of 2,000,000
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ComputePAYE(tc.chargeable, ugBands2026()); got != tc.want {
+				t.Fatalf("ComputePAYE(%.2f) = %.2f, want %.2f", tc.chargeable, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestComputePAYEBands(t *testing.T) {
 	bands := ugBands()
 	cases := []struct {

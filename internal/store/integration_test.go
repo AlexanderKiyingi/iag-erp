@@ -468,16 +468,26 @@ func TestSeededTaxBandsLoadAndCompute(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	bands, err := s.LoadTaxBands(ctx, PayrollScheme, time.Now().UTC())
-	if err != nil {
-		t.Fatalf("load tax bands: %v", err)
-	}
-	if len(bands) == 0 {
-		t.Fatalf("no %s bands are effective today; migration 010 has not seeded them", PayrollScheme)
-	}
-	// The same figure the pure unit test asserts, now through the database.
-	if got := ComputePAYE(1000000, bands); got != 202000 {
-		t.Errorf("PAYE on 1,000,000 from seeded bands = %.2f, want 202000", got)
+	// Each period reads the newest scale dated on or before it: the 2023 scale
+	// (migration 010) up to June 2026, the 2026 scale (migration 036) after.
+	for _, c := range []struct {
+		on   time.Time
+		want float64
+	}{
+		{time.Date(2026, time.June, 30, 0, 0, 0, 0, time.UTC), 202000},
+		{time.Date(2026, time.July, 1, 0, 0, 0, 0, time.UTC), 188250},
+		{time.Now().UTC(), 188250},
+	} {
+		bands, err := s.LoadTaxBands(ctx, PayrollScheme, c.on)
+		if err != nil {
+			t.Fatalf("load tax bands on %s: %v", c.on.Format("2006-01-02"), err)
+		}
+		if len(bands) == 0 {
+			t.Fatalf("no %s bands are effective on %s", PayrollScheme, c.on.Format("2006-01-02"))
+		}
+		if got := ComputePAYE(1000000, bands); got != c.want {
+			t.Errorf("PAYE on 1,000,000 on %s = %.2f, want %.2f", c.on.Format("2006-01-02"), got, c.want)
+		}
 	}
 
 	rates, err := s.LoadStatutoryRates(ctx, time.Now().UTC())
