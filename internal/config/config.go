@@ -61,6 +61,13 @@ type Config struct {
 	// reachable anywhere the tax tables have not been reviewed.
 	PayrollEnabled bool
 
+	// ClockGeofenceEnforced refuses a clock-in or clock-out from outside every
+	// site, block and route corridor HR set up, unless a supervisor gives an
+	// override reason. Off by default: a punch is then kept and its verdict
+	// logged for HR. Check every site has a fence before switching it on, or
+	// the people at the sites without one are refused every punch.
+	ClockGeofenceEnforced bool
+
 	// EmployeeGroupSync pushes HR's working roster to the authentication
 	// service's employee group (which carries procurement.request_purchase).
 	// Off by default; needs SERVICE_CLIENT_SECRET and an auth build that has
@@ -122,6 +129,7 @@ func Load() (*Config, error) {
 		HRWorkWeek:               getenv("HR_WORK_WEEK", "1,2,3,4,5"),
 		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),
 		PayrollEnabled:           getenv("PAYROLL_ENABLED", "false") == "true",
+		ClockGeofenceEnforced:    getenv("CLOCK_GEOFENCE_ENFORCED", "false") == "true",
 		EmployeeGroupSync:        getenv("EMPLOYEE_GROUP_SYNC", "false") == "true",
 	}
 

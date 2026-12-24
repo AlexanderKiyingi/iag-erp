@@ -45,7 +45,10 @@ type Attachment struct {
 	SizeBytes      int64     `json:"size_bytes"`
 	ChecksumSHA256 string    `json:"checksum_sha256"`
 	UploadedBy     string    `json:"uploaded_by_employee_no"`
-	CreatedAt      time.Time `json:"created_at"`
+	// PublishedToStaff puts the file among every member of staff's own
+	// documents: the staff handbook, a policy. Only HR sets it.
+	PublishedToStaff bool      `json:"published_to_staff"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // AttachmentContent is one stored file with its bytes, for a download.
@@ -184,13 +187,13 @@ func createAttachment(ctx context.Context, q querier, in CreateAttachmentInput) 
 }
 
 const attachmentColumns = `id, owner_module, owner_entity, owner_record_id,
-	filename, mime, size_bytes, checksum_sha256, uploaded_by_employee_no, created_at`
+	filename, mime, size_bytes, checksum_sha256, uploaded_by_employee_no, published_to_staff, created_at`
 
 func scanAttachment(row pgx.Row) (*Attachment, error) {
 	var a Attachment
 	if err := row.Scan(&a.ID, &a.OwnerModule, &a.OwnerEntity, &a.OwnerRecordID,
 		&a.Filename, &a.MIME, &a.SizeBytes, &a.ChecksumSHA256,
-		&a.UploadedBy, &a.CreatedAt); err != nil {
+		&a.UploadedBy, &a.PublishedToStaff, &a.CreatedAt); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -273,4 +276,70 @@ func (s *Store) DeleteAttachment(ctx context.Context, id uuid.UUID) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetAttachmentPublished puts a file among every member of staff's documents,
+// or takes it out again.
+func (s *Store) SetAttachmentPublished(ctx context.Context, id uuid.UUID, published bool) (*Attachment, error) {
+	return scanAttachment(s.pool.QueryRow(ctx, `
+		UPDATE erp_attachments SET published_to_staff = $2 WHERE id = $1
+		RETURNING `+attachmentColumns, id, published))
+}
+
+/*
+myDocumentsFilter is which files are a member of staff's own: those on their
+staff record, those they uploaded themselves, and those HR published to all
+staff. The case-file rule still applies on top, with no case access: a
+disciplinary file is not somebody's document because it names them.
+
+$1 is the caller's employee number.
+*/
+const myDocumentsFilter = `(
+	erp_attachments.published_to_staff
+	OR erp_attachments.uploaded_by_employee_no = $1
+	OR (erp_attachments.owner_entity IN ('employees', 'employee-profiles', 'contracts')
+		AND erp_attachments.owner_record_id <> ''
+		AND erp_attachments.owner_record_id IN (
+			SELECT e.employee_no FROM erp_employees e WHERE e.employee_no = $1
+			UNION ALL
+			SELECT e.id::text FROM erp_employees e WHERE e.employee_no = $1))
+)`
+
+// ListMyDocuments lists a member of staff's own documents, newest first,
+// without their bytes.
+func (s *Store) ListMyDocuments(ctx context.Context, employeeNo string) ([]Attachment, error) {
+	if strings.TrimSpace(employeeNo) == "" {
+		return []Attachment{}, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+attachmentColumns+` FROM erp_attachments
+		WHERE `+myDocumentsFilter+`
+		  AND `+fmt.Sprintf(caseFileFilter, 2, 1)+`
+		ORDER BY created_at DESC
+		LIMIT 500`, employeeNo, false)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Attachment{}
+	for rows.Next() {
+		a, err := scanAttachment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
+// IsMyDocument reports whether a file is among the caller's own documents.
+func (s *Store) IsMyDocument(ctx context.Context, id uuid.UUID, employeeNo string) (bool, error) {
+	if strings.TrimSpace(employeeNo) == "" {
+		return false, nil
+	}
+	var ok bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM erp_attachments
+		WHERE id = $3 AND `+myDocumentsFilter+` AND `+fmt.Sprintf(caseFileFilter, 2, 1)+`)`,
+		employeeNo, false, id).Scan(&ok)
+	return ok, err
 }

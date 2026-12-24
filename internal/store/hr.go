@@ -1139,29 +1139,59 @@ func (s *Store) UpsertAttendance(ctx context.Context, in CreateAttendanceInput) 
 	return nil, ErrNotFound
 }
 
-func (s *Store) ClockIn(ctx context.Context, employeeNo string) (*AttendanceRecord, error) {
+// PunchEvidence is where a punch was made, kept on the attendance day. The
+// clock routes used to drop it, and the app then re-saved the day with it
+// through a route only HR may use, so a member of staff's own punch lost it.
+type PunchEvidence struct {
+	Location         string
+	Block            string
+	Latitude         *float64
+	Longitude        *float64
+	AccuracyM        *float64
+	WifiBSSID        string
+	VerificationNote string
+}
+
+func (in *CreateAttendanceInput) withEvidence(ev []PunchEvidence) {
+	if len(ev) == 0 {
+		return
+	}
+	e := ev[0]
+	in.Location, in.Block = e.Location, e.Block
+	in.Latitude, in.Longitude, in.AccuracyM = e.Latitude, e.Longitude, e.AccuracyM
+	in.WifiBSSID, in.VerificationNote = e.WifiBSSID, e.VerificationNote
+	if e.Latitude != nil {
+		in.Method = "geofence"
+	}
+}
+
+func (s *Store) ClockIn(ctx context.Context, employeeNo string, ev ...PunchEvidence) (*AttendanceRecord, error) {
 	now := time.Now().UTC()
 	workDate := now.Truncate(24 * time.Hour)
 	status := "present"
 	if onLeave, _ := s.isEmployeeOnLeaveToday(ctx, employeeNo, now); onLeave {
 		status = "leave"
 	}
-	return s.UpsertAttendance(ctx, CreateAttendanceInput{
+	in := CreateAttendanceInput{
 		EmployeeNo: employeeNo,
 		WorkDate:   workDate.Format("2006-01-02"),
 		ClockIn:    now.Format(time.RFC3339),
 		Status:     status,
-	})
+	}
+	in.withEvidence(ev)
+	return s.UpsertAttendance(ctx, in)
 }
 
-func (s *Store) ClockOut(ctx context.Context, employeeNo string) (*AttendanceRecord, error) {
+func (s *Store) ClockOut(ctx context.Context, employeeNo string, ev ...PunchEvidence) (*AttendanceRecord, error) {
 	now := time.Now().UTC()
 	workDate := now.Truncate(24 * time.Hour)
-	return s.UpsertAttendance(ctx, CreateAttendanceInput{
+	in := CreateAttendanceInput{
 		EmployeeNo: employeeNo,
 		WorkDate:   workDate.Format("2006-01-02"),
 		ClockOut:   now.Format(time.RFC3339),
-	})
+	}
+	in.withEvidence(ev)
+	return s.UpsertAttendance(ctx, in)
 }
 
 func (s *Store) isEmployeeOnLeaveToday(ctx context.Context, employeeNo string, day time.Time) (bool, error) {
