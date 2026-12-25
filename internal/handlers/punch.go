@@ -28,6 +28,7 @@ import (
 
 	appmw "iag-erp/backend/internal/middleware"
 	"iag-erp/backend/internal/store"
+	"iag-erp/backend/internal/switches"
 )
 
 type punchBody struct {
@@ -86,7 +87,7 @@ func (a *API) checkPunch(c *gin.Context, no string, b punchBody) (store.Geofence
 }
 
 func (a *API) geofenceEnforced() bool {
-	return a.Cfg != nil && a.Cfg.ClockGeofenceEnforced
+	return a.Cfg != nil && a.switchOn(switches.KeyGeofence, a.Cfg.ClockGeofenceEnforced)
 }
 
 func punchKind(out bool) string {

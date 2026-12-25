@@ -9,11 +9,12 @@ import (
 
 	"iag-erp/backend/internal/events"
 	"iag-erp/backend/internal/store"
+	"iag-erp/backend/internal/switches"
 )
 
 func (a *API) IntegrationStatus(c *gin.Context) {
 	modules := []string{"hr", "production_orders", "compensation"}
-	if a.Cfg.PayrollEnabled {
+	if a.payrollOn() {
 		modules = append(modules, "payroll")
 	}
 	out := gin.H{
@@ -38,9 +39,9 @@ func (a *API) IntegrationStatus(c *gin.Context) {
 		// The flags a frontend needs to know about to render the right screens:
 		// hiding payroll is better than showing it and collecting 404s.
 		"features": gin.H{
-			"payroll":           a.Cfg.PayrollEnabled,
-			"scope_enforced":    a.Cfg.HRScopeEnforced,
-			"work_week":         a.Cfg.HRWorkWeek,
+			"payroll":           a.payrollOn(),
+			"scope_enforced":    a.switchOn(switches.KeyScope, a.Cfg.HRScopeEnforced),
+			"work_week":         a.switchValue(switches.KeyWorkWeek, a.Cfg.HRWorkWeek),
 			"working_day_leave": true,
 			"reminders":         a.Notify != nil && a.Notify.Enabled(),
 		},

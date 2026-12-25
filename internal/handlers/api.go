@@ -4,6 +4,7 @@ import (
 	"errors"
 	"github.com/jackc/pgx/v5/pgconn"
 	"iag-erp/backend/internal/crashstore"
+	"iag-erp/backend/internal/switches"
 	"log"
 	"net/http"
 	"strings"
@@ -33,6 +34,8 @@ type API struct {
 	Warehouse *warehouse.Client
 	// Crash keeps the HR app's crash reports (Redis; unset answers 503).
 	Crash *crashstore.Store
+	// Switches are the HR service switches HR changes in the HR app.
+	Switches *switches.Service
 }
 
 func (a *API) Health(c *gin.Context) {

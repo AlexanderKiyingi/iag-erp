@@ -272,7 +272,7 @@ func (s *Store) ApproveCasualDay(ctx context.Context, date, actor string, sc Cas
 			return refuse("there is nothing to approve: somebody other than who recorded the day has to approve it")
 		}
 		// Approved wages go to Finance to pay, in the same step.
-		if s.staffPaymentsInFinance {
+		if s.StaffPaymentsInFinance() {
 			return handOverCasualDays(ctx, tx, &day)
 		}
 		return nil
@@ -317,7 +317,7 @@ func (s *Store) PayCasualWages(ctx context.Context, upTo, method string, d Desk)
 	if !d.Finance || d.EmployeeNo == "" {
 		return nil, ErrForbidden
 	}
-	if s.staffPaymentsInFinance {
+	if s.StaffPaymentsInFinance() {
 		return nil, errPaidInFinance()
 	}
 	var voucher uuid.UUID

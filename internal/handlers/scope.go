@@ -5,6 +5,7 @@ import (
 
 	appmw "iag-erp/backend/internal/middleware"
 	"iag-erp/backend/internal/store"
+	"iag-erp/backend/internal/switches"
 )
 
 // Record-level access for HR endpoints.
@@ -47,7 +48,7 @@ func (a *API) scope(c *gin.Context) (store.AccessScope, error) {
 }
 
 func (a *API) resolveScope(c *gin.Context) (store.AccessScope, error) {
-	if a.Cfg == nil || !a.Cfg.HRScopeEnforced {
+	if a.Cfg == nil || !a.switchOn(switches.KeyScope, a.Cfg.HRScopeEnforced) {
 		return store.UnrestrictedScope(), nil
 	}
 

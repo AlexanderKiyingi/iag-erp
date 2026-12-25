@@ -55,18 +55,19 @@ func ParseWorkWeek(spec string) WorkWeek {
 	return ww
 }
 
-// SetWorkWeek installs the deployment's work week. Called once at boot.
+// SetWorkWeek installs the work week. HR can change it while the service runs;
+// a week is never changed after it is installed, only replaced.
 func (s *Store) SetWorkWeek(ww WorkWeek) {
 	if len(ww) > 0 {
-		s.workWeek = ww
+		s.workWeek.Store(&ww)
 	}
 }
 
 func (s *Store) workingWeek() WorkWeek {
-	if len(s.workWeek) == 0 {
-		return DefaultWorkWeek()
+	if ww := s.workWeek.Load(); ww != nil && len(*ww) > 0 {
+		return *ww
 	}
-	return s.workWeek
+	return DefaultWorkWeek()
 }
 
 // Holidays returns the non-working dates in [from, to], keyed by yyyy-mm-dd.
