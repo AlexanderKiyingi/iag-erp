@@ -235,7 +235,9 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// on. The handlers check which desk the caller holds.
 		switchReaders := appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll")
 		v1.GET("/hr-settings/switches", switchReaders, api.ListSwitches)
+		// PATCH too: the HR app's request lane forwards GET/POST/PATCH/DELETE only.
 		v1.PUT("/hr-settings/switches/:key", appmw.RequirePermission("erp.change_hr_records"), api.SetSwitch)
+		v1.PATCH("/hr-settings/switches/:key", appmw.RequirePermission("erp.change_hr_records"), api.SetSwitch)
 		v1.POST("/hr-settings/switches/:key/reset", appmw.RequirePermission("erp.change_hr_records"), api.ResetSwitch)
 		v1.GET("/hr-settings/switches/:key/history", switchReaders, api.SwitchHistory)
 		v1.POST("/hr-settings/switch-changes/:id/:action", switchReaders, api.ActOnSwitchChange)
