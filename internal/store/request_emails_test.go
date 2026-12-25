@@ -154,3 +154,63 @@ func TestSendRequestEmails(t *testing.T) {
 		t.Fatalf("missing record: err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestContactAddresses(t *testing.T) {
+	list := `[{"email":" GM@Company.test ","active":"Yes"},{"email":"old@company.test","active":"No"},` +
+		`{"email":"HR <hr@company.test>"},{"email":""},{"email":"ceo@company.test"}]`
+	want := "gm@company.test,ceo@company.test"
+	if got := strings.Join(contactAddresses([]byte(list)), ","); got != want {
+		t.Fatalf("contacts = %q, want %q (inactive, named and blank rows dropped)", got, want)
+	}
+	if got := strings.Join(contactAddresses([]byte(`{"value":`+list+`}`)), ","); got != want {
+		t.Fatalf("wrapped contacts = %q, want %q", got, want)
+	}
+	if got := contactAddresses([]byte(`"not a list"`)); len(got) != 0 {
+		t.Fatalf("junk = %v, want none", got)
+	}
+}
+
+// Staff records in production carry no email addresses, so without HR's list
+// every address was refused.
+func TestSendRequestEmailsTrustsHRContacts(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	pool := f.store.pool
+	var before []byte
+	_ = pool.QueryRow(ctx, `SELECT value FROM erp_app_settings WHERE name = 'request-email-contacts'`).Scan(&before)
+	t.Cleanup(func() {
+		if before == nil {
+			_, _ = pool.Exec(context.Background(), `DELETE FROM erp_app_settings WHERE name = 'request-email-contacts'`)
+		} else {
+			_, _ = pool.Exec(context.Background(), `UPDATE erp_app_settings SET value = $1 WHERE name = 'request-email-contacts'`, before)
+		}
+	})
+	emp := f.newEmployee("CONTACTS", "")
+	lr, err := f.store.CreateLeaveRequest(ctx, CreateLeaveRequestInput{
+		EmployeeNo: emp.EmployeeNo, LeaveTypeCode: "ANNUAL",
+		StartsOn: "2026-09-14", EndsOn: "2026-09-14", Reason: "contacts fixture",
+	})
+	if err != nil {
+		t.Fatalf("create leave request: %v", err)
+	}
+	domain := strings.ToLower(f.prefix) + "-hq.example.test"
+	in := RequestEmailInput{
+		Entity: "leave-requests", RecordID: lr.ID.String(), Event: "submitted",
+		Recipients: []string{"gm@" + domain, "hr.officer@" + domain, "someone@gmail.com"},
+		Subject:    "Leave request waiting", Text: "Please decide.",
+	}
+	if _, err := f.store.SendRequestEmails(ctx, &requestMailer{}, "", in); !errors.Is(err, ErrConflict) {
+		t.Fatalf("before HR lists anyone: err = %v, want ErrConflict", err)
+	}
+	contacts := `[{"id":"1","role":"General Manager","name":"GM","email":"gm@` + domain + `","active":"Yes"}]`
+	if _, err := f.store.PutAppSetting(ctx, "request-email-contacts", []byte(contacts), "", "test"); err != nil {
+		t.Fatalf("save contacts: %v", err)
+	}
+	res, err := f.store.SendRequestEmails(ctx, &requestMailer{}, "", in)
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if res.Queued != 2 || strings.Join(res.Refused, ",") != "someone@gmail.com" {
+		t.Fatalf("result = %+v, want the listed GM and their domain queued, gmail refused", res)
+	}
+}
