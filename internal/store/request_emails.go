@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/mail"
 	"strings"
@@ -20,7 +22,8 @@ import (
 //
 // The app chooses the words and the people, so this service checks both: the
 // record has to exist, and every address has to belong to the company — a
-// staff member's own address, or one at a domain staff addresses use. A public
+// staff member's own address or one on HR's Request emails list, or one at a
+// domain those addresses use. A public
 // mail domain (gmail.com and the like) never counts as the company's, so an
 // address there goes only when it is a staff member's own.
 
@@ -98,6 +101,16 @@ func (s *Store) SendRequestEmails(ctx context.Context, mailer Mailer, appURL str
 	staff, err := s.staffEmails(ctx)
 	if err != nil {
 		return res, err
+	}
+	// Staff records carry no email addresses yet, so the people HR lists under
+	// Request emails are trusted too: only HR can change that list, and the
+	// company domains its addresses use count as the company's.
+	contacts, err := s.requestEmailContacts(ctx)
+	if err != nil {
+		return res, err
+	}
+	for addr := range contacts {
+		staff[addr] = true
 	}
 	allowed, refused := splitCompanyAddresses(clean.Recipients, staff)
 	res.Refused = refused
@@ -198,6 +211,57 @@ func emailDomain(addr string) string {
 		return ""
 	}
 	return addr[at+1:]
+}
+
+// requestEmailContacts is every active address on HR's Request emails list
+// (the request-email-contacts app setting), lower-cased. None when HR has not
+// saved one.
+func (s *Store) requestEmailContacts(ctx context.Context) (map[string]bool, error) {
+	out := map[string]bool{}
+	setting, err := s.GetAppSetting(ctx, "request-email-contacts")
+	if errors.Is(err, ErrNotFound) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, addr := range contactAddresses(setting.Value) {
+		out[addr] = true
+	}
+	return out, nil
+}
+
+// contactAddresses reads the active addresses from the saved list: an array of
+// {email, active}, or that array under "value", "contacts" or "data".
+func contactAddresses(raw json.RawMessage) []string {
+	type contact struct {
+		Email  string `json:"email"`
+		Active string `json:"active"`
+	}
+	var rows []contact
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		var wrapped map[string]json.RawMessage
+		if json.Unmarshal(raw, &wrapped) != nil {
+			return nil
+		}
+		for _, key := range []string{"value", "contacts", "data"} {
+			if inner, ok := wrapped[key]; ok && json.Unmarshal(inner, &rows) == nil {
+				break
+			}
+		}
+	}
+	var out []string
+	for _, row := range rows {
+		addr := strings.ToLower(strings.TrimSpace(row.Email))
+		if addr == "" || strings.EqualFold(strings.TrimSpace(row.Active), "no") {
+			continue
+		}
+		if parsed, err := mail.ParseAddress(addr); err != nil || parsed.Address != addr {
+			continue
+		}
+		out = append(out, addr)
+	}
+	return out
 }
 
 // staffEmails is every address on a staff record of someone who has not left,
