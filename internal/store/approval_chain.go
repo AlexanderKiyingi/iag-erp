@@ -82,11 +82,17 @@ func ChainStages(subject ApprovalSubject) []string {
 }
 
 func stageIndex(subject ApprovalSubject, stage string) int {
+	return stageIndexIn(ChainStages(subject), stage)
+}
+
+// stageIndexIn is stageIndex over an explicit list of stages -- the code's own,
+// or those of a stored chain version.
+func stageIndexIn(stages []string, stage string) int {
 	stage = normaliseStage(stage)
 	if stage == "" {
 		stage = StageDraft
 	}
-	for i, s := range ChainStages(subject) {
+	for i, s := range stages {
 		if s == stage {
 			return i
 		}
@@ -176,7 +182,12 @@ the desk it is recording. Backward moves are not: going back is what amendment
 is for, and it is recorded as an amendment rather than as a quiet rewind.
 */
 func validateHop(subject ApprovalSubject, current, to string) error {
-	toIdx := stageIndex(subject, to)
+	return validateHopIn(subject, ChainStages(subject), current, to)
+}
+
+// validateHopIn is validateHop over an explicit list of stages.
+func validateHopIn(subject ApprovalSubject, stages []string, current, to string) error {
+	toIdx := stageIndexIn(stages, to)
 	if toIdx < 0 {
 		return fmt.Errorf("%w: %q is not a stage of the %s chain", ErrBadInput, to, subject)
 	}
@@ -185,7 +196,7 @@ func validateHop(subject ApprovalSubject, current, to string) error {
 	if normaliseStage(current) == StageReturnedForAmendment {
 		return nil
 	}
-	if toIdx <= stageIndex(subject, current) {
+	if toIdx <= stageIndexIn(stages, current) {
 		return fmt.Errorf("%w: %s is not ahead of %s", ErrConflict, to, current)
 	}
 	return nil
@@ -201,7 +212,7 @@ func (s *Store) recordHop(
 	ctx context.Context,
 	subject ApprovalSubject,
 	id uuid.UUID,
-	table, fromStage, toStage string,
+	table, fromStage, toStage, pin string,
 	in ChainInput,
 ) error {
 	tx, err := s.pool.Begin(ctx)
@@ -223,8 +234,9 @@ func (s *Store) recordHop(
 	// The table name is not caller-supplied -- it is chosen by the exported
 	// wrapper from a closed set of two -- so this cannot carry an injection.
 	if _, err := tx.Exec(ctx,
-		fmt.Sprintf(`UPDATE %s SET chain_stage = $2 WHERE id = $1`, table),
-		id, toStage); err != nil {
+		fmt.Sprintf(`UPDATE %s SET chain_stage = $2,
+			chain_key = CASE WHEN chain_key = '' THEN $3 ELSE chain_key END WHERE id = $1`, table),
+		id, toStage, pin); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -287,6 +299,10 @@ func (s *Store) MovePayrollRunChain(
 	if from == "" {
 		from = StageDraft
 	}
+	cv, err := s.chainView(ctx, SubjectPayrollRun, "erp_payroll_runs", id)
+	if err != nil {
+		return nil, err
+	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 
 	switch action {
@@ -294,7 +310,7 @@ func (s *Store) MovePayrollRunChain(
 		// Status is untouched: an amendment is a request for a change, not a
 		// decision on one, and the run is still a draft.
 		if err := s.recordHop(ctx, SubjectPayrollRun, id, "erp_payroll_runs",
-			from, StageReturnedForAmendment, in); err != nil {
+			from, StageReturnedForAmendment, cv.pin, in); err != nil {
 			return nil, err
 		}
 		return s.GetPayrollRun(ctx, id)
@@ -304,14 +320,14 @@ func (s *Store) MovePayrollRunChain(
 			return nil, err
 		}
 		if err := s.recordHop(ctx, SubjectPayrollRun, id, "erp_payroll_runs",
-			from, "rejected", in); err != nil {
+			from, "rejected", cv.pin, in); err != nil {
 			return nil, err
 		}
 		return s.GetPayrollRun(ctx, id)
 
 	case "advance":
 		to := normaliseStage(in.ToStage)
-		if err := validateHop(SubjectPayrollRun, from, to); err != nil {
+		if err := validateHopIn(SubjectPayrollRun, cv.stages, from, to); err != nil {
 			return nil, err
 		}
 		switch to {
@@ -325,7 +341,7 @@ func (s *Store) MovePayrollRunChain(
 			}
 		}
 		if err := s.recordHop(ctx, SubjectPayrollRun, id, "erp_payroll_runs",
-			from, to, in); err != nil {
+			from, to, cv.pin, in); err != nil {
 			return nil, err
 		}
 		return s.GetPayrollRun(ctx, id)
@@ -347,12 +363,16 @@ func (s *Store) MoveLeaveRequestChain(
 	if from == "" {
 		from = StageDraft
 	}
+	cv, err := s.chainView(ctx, SubjectLeaveRequest, "erp_leave_requests", id)
+	if err != nil {
+		return nil, err
+	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 
 	switch action {
 	case "amend":
 		if err := s.recordHop(ctx, SubjectLeaveRequest, id, "erp_leave_requests",
-			from, StageReturnedForAmendment, in); err != nil {
+			from, StageReturnedForAmendment, cv.pin, in); err != nil {
 			return nil, err
 		}
 		return s.GetLeaveRequest(ctx, id)
@@ -363,14 +383,14 @@ func (s *Store) MoveLeaveRequestChain(
 			return nil, err
 		}
 		if err := s.recordHop(ctx, SubjectLeaveRequest, id, "erp_leave_requests",
-			from, "rejected", in); err != nil {
+			from, "rejected", cv.pin, in); err != nil {
 			return nil, err
 		}
 		return s.GetLeaveRequest(ctx, id)
 
 	case "advance":
 		to := normaliseStage(in.ToStage)
-		if err := validateHop(SubjectLeaveRequest, from, to); err != nil {
+		if err := validateHopIn(SubjectLeaveRequest, cv.stages, from, to); err != nil {
 			return nil, err
 		}
 		if to == "approved" {
@@ -380,7 +400,7 @@ func (s *Store) MoveLeaveRequestChain(
 			}
 		}
 		if err := s.recordHop(ctx, SubjectLeaveRequest, id, "erp_leave_requests",
-			from, to, in); err != nil {
+			from, to, cv.pin, in); err != nil {
 			return nil, err
 		}
 		return s.GetLeaveRequest(ctx, id)

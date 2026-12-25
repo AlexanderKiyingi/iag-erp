@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainhttp"
 	"github.com/alvor-technologies/iag-platform-go/middleware"
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
@@ -50,6 +51,22 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 	// Every change that succeeds is written to the change trail (change_trail.go).
 	v1.Use(api.changeTrail())
 	{
+		// APPROVAL_CHAINS_FROM_DB: the shared approval-chains API every service
+		// serves to the iag-admin screen and the apps' trackers. The read half
+		// is open to any signed-in user; the admin half needs
+		// erp.manage_approval_chains, and confirming a payroll change also needs
+		// finance.confirm_money_approval_chains and a second person.
+		if st := api.Store.ChainStore(); st != nil {
+			h := &chainhttp.Handlers{
+				Store:   st,
+				ActorID: chainActorEmail,
+				MayConfirmMoney: func(c *gin.Context) bool {
+					return mayConfirmMoneyChains(c)
+				},
+			}
+			h.MountRead(v1)
+			h.MountAdmin(v1.Group("", appmw.RequirePermission("erp.manage_approval_chains")))
+		}
 		v1.GET("/platform/status", appmw.RequireStaff(), api.PlatformStatus)
 		v1.GET("/bootstrap", appmw.RequirePermission("erp.view_hr_overview"), api.Bootstrap)
 
@@ -461,4 +478,24 @@ func corsMiddleware(origins []string) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// chainActorEmail is who a chain change is recorded against: the caller's
+// email from the token.
+func chainActorEmail(c *gin.Context) string {
+	if claims, ok := appmw.PlatformClaims(c); ok && claims != nil {
+		return strings.TrimSpace(claims.Email)
+	}
+	return ""
+}
+
+// mayConfirmMoneyChains is the stricter half of the check: being staff is not
+// enough to confirm a change to a chain that moves money, the grant itself is.
+func mayConfirmMoneyChains(c *gin.Context) bool {
+	const code = "finance.confirm_money_approval_chains"
+	claims, ok := appmw.PlatformClaims(c)
+	if !ok || claims == nil {
+		return appmw.AllowsPermission(c, code) // no token: local, as everywhere else
+	}
+	return claims.IsSuperuser || claims.HasPermission(code)
 }
