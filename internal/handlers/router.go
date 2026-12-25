@@ -48,6 +48,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 	if deps.StrictRBAC {
 		v1.Use(appmw.StrictRBAC())
 	}
+	// Every change that succeeds is written to the change trail (change_trail.go).
+	v1.Use(api.changeTrail())
 	{
 		// APPROVAL_CHAINS_FROM_DB: the shared approval-chains API every service
 		// serves to the iag-admin screen and the apps' trackers. The read half
@@ -121,6 +123,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/attendance/import", appmw.RequirePermission("erp.change_attendance"), api.ImportAttendance)
 		v1.POST("/attendance/clock-in", appmw.RequirePermission("erp.change_attendance"), api.ClockIn)
 		v1.POST("/attendance/clock-out", appmw.RequirePermission("erp.change_attendance"), api.ClockOut)
+		v1.GET("/attendance/punch-attempts", appmw.RequirePermission("erp.view_attendance"), api.ListPunchAttempts)
+		v1.POST("/attendance/punch-attempts", appmw.RequirePermission("erp.change_attendance"), api.RecordRefusedPunch)
 		v1.DELETE("/attendance/:id", appmw.RequirePermission("erp.change_attendance"), api.DeleteAttendance)
 		v1.POST("/attendance/:id/correct", appmw.RequirePermission("erp.change_attendance"), api.CorrectAttendance)
 		v1.POST("/attendance/:id/undo-correction", appmw.RequirePermission("erp.change_attendance"), api.UndoAttendanceCorrection)
@@ -132,6 +136,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/recruitment/requisitions/:id", appmw.RequirePermission("erp.view_recruitment"), api.GetRequisition)
 		v1.POST("/recruitment/requisitions", appmw.RequirePermission("erp.change_recruitment"), api.CreateRequisition)
 		v1.POST("/recruitment/requisitions/:id/status", appmw.RequirePermission("erp.change_recruitment"), api.SetRequisitionStatus)
+		v1.PATCH("/recruitment/requisitions/:id", appmw.RequirePermission("erp.change_recruitment"), api.UpdateRequisition)
 		v1.GET("/recruitment/applications", appmw.RequirePermission("erp.view_recruitment"), api.ListApplications)
 		v1.GET("/recruitment/applications/:id", appmw.RequirePermission("erp.view_recruitment"), api.GetApplication)
 		v1.POST("/recruitment/applications", appmw.RequirePermission("erp.change_recruitment"), api.CreateApplication)
@@ -155,6 +160,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/performance/cycles", appmw.RequirePermission("erp.view_performance"), api.ListReviewCycles)
 		v1.POST("/performance/cycles", appmw.RequirePermission("erp.manage_performance"), api.CreateReviewCycle)
 		v1.POST("/performance/cycles/:id/status", appmw.RequirePermission("erp.manage_performance"), api.SetReviewCycleStatus)
+		v1.PATCH("/performance/cycles/:id", appmw.RequirePermission("erp.manage_performance"), api.UpdateReviewCycle)
 		v1.GET("/performance/reviews", appmw.RequirePermission("erp.view_performance"), api.ListReviews)
 		v1.GET("/performance/reviews/:id", appmw.RequirePermission("erp.view_performance"), api.GetReview)
 		v1.POST("/performance/reviews", appmw.RequirePermission("erp.change_performance"), api.OpenReview)
@@ -199,6 +205,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// Training.
 		v1.GET("/training/courses", appmw.RequirePermission("erp.view_training"), api.ListCourses)
 		v1.POST("/training/courses", appmw.RequirePermission("erp.change_training"), api.CreateCourse)
+		v1.PATCH("/training/courses/:id", appmw.RequirePermission("erp.change_training"), api.UpdateCourse)
 		v1.GET("/training/enrolments", appmw.RequirePermission("erp.view_training"), api.ListEnrolments)
 		v1.POST("/training/enrolments", appmw.RequirePermission("erp.change_training"), api.Enrol)
 		v1.PATCH("/training/enrolments/:id", appmw.RequirePermission("erp.change_training"), api.UpdateEnrolment)
@@ -225,6 +232,21 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/celebrations/sent", appmw.RequirePermission("erp.change_hr_records"), api.ListCelebrationsSent)
 		v1.GET("/hr-settings", api.GetHRSettings)
 		v1.PATCH("/hr-settings", appmw.RequirePermission("erp.change_hr_records"), api.SaveHRSettings)
+		// The HR app's own settings (currencies, divisions, payslip items, ...):
+		// read by anyone signed in, changed by HR.
+		v1.GET("/hr-settings/app", api.ListAppSettings)
+		v1.GET("/hr-settings/app/:name", api.GetAppSetting)
+		v1.PUT("/hr-settings/app/:name", appmw.RequirePermission("erp.change_hr_records"), api.PutAppSetting)
+		// Forms a person saved part-way; only they see them.
+		v1.GET("/me/form-drafts", api.ListMyFormDrafts)
+		v1.PUT("/me/form-drafts", api.SaveMyFormDraft)
+		v1.DELETE("/me/form-drafts/:id", api.DeleteMyFormDraft)
+		// The HR app's crash reports: any signed-in person sends theirs; the
+		// list is for admins.
+		v1.POST("/me/crash-reports", api.SaveMyCrashReports)
+		// Emails about a leave request or payroll run, written by the HR app,
+		// sent through the notifications service.
+		v1.POST("/me/request-emails", api.SendMyRequestEmails)
 		v1.GET("/hr-settings/changes", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ListSettingChanges)
 		v1.POST("/hr-settings/changes/:id/:action", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ActOnSettingChange)
 		v1.POST("/grievances", appmw.RequirePermission("erp.change_hr_records"), api.RecordGrievance)
@@ -262,6 +284,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/finance/staff-payables", finance, api.FinancePayables)
 		v1.POST("/finance/staff-payables/paid", finance, api.RecordFinancePayment)
 		v1.GET("/finance/hr-vouchers", finance, api.PastVouchers)
+		// The PAYE table is Finance's to define; Finance sends it here.
+		v1.PUT("/finance/payroll-tax-table", finance, api.ReceiveTaxTable)
 
 		// Contracts and leaving.
 		v1.GET("/exits", appmw.RequirePermission("erp.view_employee"), api.ListExits)
@@ -318,6 +342,24 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.DELETE("/me/reports/:id", api.DeleteSavedReport)
 		v1.POST("/me/report-schedules", api.ScheduleReport)
 		v1.DELETE("/me/report-schedules/:id", api.DeleteReportSchedule)
+		// Staff self-service (me_self.go): the caller's own record, leave,
+		// days and payslips with no HR permission. The employee number is
+		// always the caller's own, never read from the request.
+		v1.GET("/me/employee", api.MyEmployee)
+		v1.GET("/me/leave-requests", api.MyLeaveRequests)
+		v1.POST("/me/leave-requests", api.CreateMyLeaveRequest)
+		v1.POST("/me/leave-requests/:id/cancel", api.CancelMyLeaveRequest)
+		v1.GET("/me/leave-balance", api.MyLeaveBalance)
+		v1.GET("/me/leave-types", api.MyLeaveTypes)
+		v1.GET("/me/attendance", api.MyAttendance)
+		v1.POST("/me/clock-in", api.MyClock(false))
+		v1.POST("/me/clock-out", api.MyClock(true))
+		v1.POST("/me/punch-check", api.MyPunchCheck)
+		v1.POST("/me/punch-attempts", api.RecordMyRefusedPunch)
+		v1.GET("/me/documents", api.MyDocuments)
+		v1.GET("/me/documents/:id", api.DownloadMyDocument)
+		v1.GET("/me/payslips", api.MyPayslips)
+		v1.POST("/me/reviews/:id/sign", api.SignMyReview)
 
 		// The generic JSONB module store. Still serves the modules that have
 		// not been promoted to a schema (shifts, helpdesk, documents, assets,
@@ -340,6 +382,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			v1.GET("/payroll/runs/:id", appmw.RequirePermission("erp.view_payroll"), api.GetPayrollRun)
 			v1.GET("/payroll/runs/:id/payslips", appmw.RequirePermission("erp.view_payroll"), api.ListPayslips)
 			v1.POST("/payroll/runs", appmw.RequirePermission("erp.run_payroll"), api.CreatePayrollRun)
+			v1.GET("/payroll/tax-table", appmw.RequirePermission("erp.view_payroll"), api.GetTaxTable)
 			// Inside the PayrollEnabled group on purpose: the flag also gates listing,
 			// approving and posting, so a run that could be created but never read,
 			// approved or posted would be a write-only hole.
@@ -375,6 +418,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/attachments", appmw.RequirePermission("erp.change_hr_records"), api.UploadAttachments)
 		v1.GET("/attachments/:id", appmw.RequirePermission("erp.view_hr_records"), api.DownloadAttachment)
 		v1.DELETE("/attachments/:id", appmw.RequirePermission("erp.change_hr_records"), api.DeleteAttachment)
+		v1.PATCH("/attachments/:id", appmw.RequirePermission("erp.change_hr_records"), api.PublishAttachment)
+		v1.GET("/audit-trail", appmw.RequirePermission("erp.view_hr_records"), api.ListChangeTrail)
 
 		v1.GET("/integrations/status", appmw.RequirePermission("erp.view_hr_overview"), api.IntegrationStatus)
 		v1.POST("/integrations/production-orders/webhook", appmw.RequirePermission("erp.change_production_order"), api.ProductionOrderWebhook)
@@ -390,7 +435,9 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			adminRead.GET("/audit-logs", api.ListAPIAuditLogs)
 			adminRead.GET("/monitoring/summary", api.MonitoringSummary)
 			adminRead.GET("/config", api.AdminConfig)
+			adminRead.GET("/settings", gin.WrapF(SettingsRegistry(api.Cfg).Handler()))
 			adminRead.GET("/integrations/calls", api.ListIntegrationCalls)
+			adminRead.GET("/crash-reports", api.ListCrashReports)
 			adminRead.POST("/jobs/leave-reconcile", api.ReconcileLeaveStatuses)
 			adminRead.POST("/jobs/birthday-reminders", api.RunBirthdayReminders)
 		}

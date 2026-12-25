@@ -81,7 +81,7 @@ func newDesks(t *testing.T) *desks {
 	d := &desks{t: t, ctx: ctx, pool: pool, st: st, key: key, prefix: "D" + strings.ToUpper(uuid.NewString()[:8])}
 	d.api = &API{Cfg: &config.Config{ServiceName: "erp-test", FinanceClientID: "iag-finance"}, Store: st}
 	d.auth = appmw.NewPlatformAuth(appmw.PlatformAuthOptions{Mode: "jwt", Verifier: verifier})
-	d.router = NewRouter(RouterDeps{API: d.api, StrictRBAC: true, PlatformAuth: d.auth})
+	d.router = NewRouter(RouterDeps{API: d.api, StrictRBAC: true, PayrollEnabled: true, PlatformAuth: d.auth})
 	for who := range deskRoles {
 		hired := "2020-01-06"
 		if _, err := st.CreateEmployee(ctx, store.CreateEmployeeInput{EmployeeNo: d.no(who), FirstName: who, LastName: "Test",
@@ -829,5 +829,92 @@ func TestPolicyControls(t *testing.T) {
 		if !strings.Contains(trail, want) {
 			t.Errorf("the HR trail is missing %q", want)
 		}
+	}
+}
+
+// How unpaid leave reduces pay is a company setting: IAG's default is the
+// fixed 30-day method (decision 2026-12-22), and changing it changes net pay,
+// so Finance confirms a change.
+func TestPayrollProRataSetting(t *testing.T) {
+	d := newDesks(t)
+	d.setRates()
+	d.sql(`DELETE FROM erp_hr_setting_changes`)
+	s := d.call(200, "hr", "GET", "/hr-settings", nil)
+	if s["payroll_pro_rata"] != "fixed_30" {
+		t.Fatalf("default method = %v, want fixed_30", s["payroll_pro_rata"])
+	}
+	// A body that leaves the field out is no change, and proposes nothing.
+	delete(s, "payroll_pro_rata")
+	if got := d.call(200, "hr", "PATCH", "/hr-settings", s); got["payroll_pro_rata"] != "fixed_30" || len(got["pending"].([]any)) != 0 {
+		t.Fatalf("omitted field: %v pending %v", got["payroll_pro_rata"], got["pending"])
+	}
+	s["payroll_pro_rata"] = "fixed_31"
+	d.call(400, "hr", "PATCH", "/hr-settings", s)
+	s["payroll_pro_rata"] = "working_days"
+	saved := d.call(200, "hr", "PATCH", "/hr-settings", s)
+	if saved["payroll_pro_rata"] != "fixed_30" {
+		t.Fatalf("the method changed before Finance confirmed: %v", saved["payroll_pro_rata"])
+	}
+	pending := saved["pending"].([]any)
+	if len(pending) != 1 || pending[0].(m)["kind"] != "rates" {
+		t.Fatalf("pending = %v", pending)
+	}
+	id := pending[0].(m)["id"].(string)
+	d.call(403, "hr", "POST", "/hr-settings/changes/"+id+"/decide", m{"approve": true})
+	if got := d.call(200, "finance", "POST", "/hr-settings/changes/"+id+"/decide", m{"approve": true}); got["payroll_pro_rata"] != "working_days" {
+		t.Fatalf("after Finance: %v", got["payroll_pro_rata"])
+	}
+}
+
+// The PAYE table is Finance's to define and reaches HR by Finance's own
+// service sign-in. Runs take it; nobody running payroll can pick another.
+func TestPayrollTaxTableFromFinance(t *testing.T) {
+	d := newDesks(t)
+	saved := deskRoles["hr"]
+	deskRoles["hr"] = append(append([]string{}, saved...), "erp.run_payroll", "erp.post_payroll", "erp.view_payroll")
+	t.Cleanup(func() { deskRoles["hr"] = saved })
+	for _, who := range []string{"hr", "finance", "director"} {
+		d.sql(`UPDATE erp_employees SET user_id = $1 WHERE employee_no = $2`, d.sub(who), d.no(who))
+	}
+	clean := func() {
+		d.sql(`DELETE FROM erp_payroll_runs WHERE period IN ('2024-06','2024-07')`)
+		d.sql(`DELETE FROM erp_payroll_tax_table_setting`)
+	}
+	clean()
+	t.Cleanup(clean)
+
+	// Nothing set: the date rule, and the answer says so.
+	got := d.call(200, "hr", "GET", "/payroll/tax-table?period=2024-06", nil)
+	if got["tax_table"] != "2023" || got["source"] != "pay_date" {
+		t.Fatalf("unset = %v", got)
+	}
+	d.call(403, "staff", "GET", "/payroll/tax-table", nil)
+	d.call(400, "hr", "GET", "/payroll/tax-table?period=nonsense", nil)
+
+	// Only Finance's service sign-in can set it.
+	body := m{"tax_table": "2026", "set_by": "FIN-1"}
+	d.call(403, "finance", "PUT", "/finance/payroll-tax-table", body)
+	d.call(403, "hr", "PUT", "/finance/payroll-tax-table", body)
+	d.asService(403, "iag-procurement", "PUT", "/finance/payroll-tax-table", body)
+	d.asService(400, "iag-finance", "PUT", "/finance/payroll-tax-table", m{"tax_table": "1999"})
+	d.asService(200, "iag-finance", "PUT", "/finance/payroll-tax-table", body)
+
+	got = d.call(200, "hr", "GET", "/payroll/tax-table?period=2024-06", nil)
+	if got["tax_table"] != "2026" || got["tax_table_default"] != "2023" || got["source"] != "finance" {
+		t.Fatalf("set = %v", got)
+	}
+	// The runner has no say: a table in the body is ignored.
+	run := d.call(201, "hr", "POST", "/payroll/runs", m{"period": "2024-06", "tax_table": "2023"})
+	if run["tax_table"] != "2026" || run["tax_table_source"] != "finance" {
+		t.Fatalf("run = %v", run)
+	}
+	// No confirmation step any more: approval is not held up by the table.
+	d.call(200, "director", "POST", "/payroll/runs/"+run["id"].(string)+"/approve", nil)
+
+	// Cleared: the date rule again.
+	d.asService(200, "iag-finance", "PUT", "/finance/payroll-tax-table", m{"tax_table": ""})
+	plain := d.call(201, "hr", "POST", "/payroll/runs", m{"period": "2024-07"})
+	if plain["tax_table"] != "2023" || plain["tax_table_source"] != "pay_date" {
+		t.Fatalf("plain run = %v", plain)
 	}
 }

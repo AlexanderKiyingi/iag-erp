@@ -36,7 +36,7 @@ All requests require `Authorization: Bearer <JWT>` except `/health` and `/ready`
 | Compensation | `GET|PUT /employees/:employee_no/compensation`, `GET .../compensation/history` |
 | Pay components | `GET|POST /employees/:employee_no/pay-components`, `DELETE .../pay-components/:component_id` |
 | Payslips (self-service) | `GET /employees/:employee_no/payslips` |
-| Payroll | `GET|POST /payroll/runs`, `GET /payroll/runs/:id`, `GET /payroll/runs/:id/payslips`, `POST /payroll/runs/:id/{approve,post,cancel}`, `GET /payroll/components` |
+| Payroll | `GET|POST /payroll/runs`, `GET /payroll/runs/:id`, `GET /payroll/runs/:id/payslips`, `POST /payroll/runs/:id/{approve,post,cancel}`, `GET /payroll/tax-table`, `GET /payroll/components` |
 | Recruitment | `GET|POST /recruitment/requisitions`, `POST /recruitment/requisitions/:id/status`, `GET|POST /recruitment/applications`, `PATCH /recruitment/applications/:id` (rating, source), `POST /recruitment/applications/:id/{advance,hire}` |
 | Onboarding / offboarding | `GET /checklist-templates`, `GET|POST /checklists`, `GET /checklists/:id`, `POST /checklists/:id/{complete,cancel}`, `POST /checklist-items/:item_id/status` |
 | Performance | `GET|POST /performance/cycles`, `POST /performance/cycles/:id/status`, `GET|POST /performance/reviews`, `POST /performance/reviews/:id/advance`, `GET|POST /performance/goals`, `PATCH /performance/goals/:id`, `POST /performance/reviews/:id/{sign,remind}`, `GET|POST /performance/kpis`, `PATCH /performance/kpis/:id`, `POST /performance/kpis/:id/readings` |
@@ -59,6 +59,49 @@ All requests require `Authorization: Bearer <JWT>` except `/health` and `/ready`
 Assign users to these groups in auth admin. Users need a token refresh after grant changes.
 
 **`payroll-officer` and `payroll-approver` must be different people.** The service rejects an approval by the employee who prepared the run (`403 self_approval`), so granting both to one person does not defeat it — it just makes payroll unapprovable by that person.
+
+### Clock-in location, the punch log and the change trail
+
+- Every clock-in and clock-out (`/me/clock-*` and `/attendance/clock-*`) is checked here against the
+  sites and blocks (`/hr/sites`, `/hr/blocks`) and route corridors (`/hr/assets`, `_entity`
+  `route-geofences`), by the person's own `site` / `routeGeofence` when their record names one. The
+  answer carries `verification` (`Verified` · `Flagged` · `Outside` · `Unchecked`), `note`, `zone` and
+  `distance_m`, plus the day's own fields as before.
+- `CLOCK_GEOFENCE_ENFORCED=true` refuses a punch that is not `Verified` with `403 outside_geofence`.
+  `override_reason` on `POST /attendance/clock-in|out` (erp.change_attendance) lets it through, naming
+  who overrode; on `/me` it is `403 override_not_allowed`.
+- Every attempt, kept or refused, is in `GET /attendance/punch-attempts?employee_no=&refused=1&from=&to=`
+  (erp.view_attendance). `POST /attendance/punch-attempts` logs a device refusal for somebody else.
+  Rows cannot be edited.
+- `GET /audit-trail?q=&from=&to=` (erp.view_hr_records) is every change that succeeded here: who
+  (`user_name`, `user_email`, `employee_no`), `action`, `area`, `record_label` (never a database id), when.
+  The service writes it; there is no route to write it.
+- `PATCH /attachments/:id` `{"published_to_staff": true|false}` (erp.change_hr_records) puts a file among
+  every member of staff's documents.
+
+### Staff self-service (`/me`) — no HR permission needed
+
+Ordinary staff hold no `erp.*` codename (auth's `employee` group carries none), so the HR routes above
+— and the gateway's any-of HR pre-filter in front of them — refuse them. These routes need only a sign-in
+linked to a staff record (by `user_id`, or by email for a record with no login yet). The employee number is
+always the caller's own; one in the body is ignored. An unlinked sign-in gets `403 employee_link_required`.
+
+| Route | Does |
+|-------|------|
+| `GET /me/employee` | The caller's own staff record |
+| `GET /me/leave-requests` · `POST /me/leave-requests` | Their own leave; filing always names the caller |
+| `POST /me/leave-requests/:id/cancel` | Withdraw their own pending request (another person's reads as 404) |
+| `GET /me/leave-balance?type=&year=` · `GET /me/leave-types` | Their balance; the leave they can ask for |
+| `GET /me/attendance?date=` · `POST /me/clock-in` · `POST /me/clock-out` | Their own days and punches. Send `latitude`, `longitude`, `accuracy_m`, `wifi_bssid`: the service checks them (below) |
+| `POST /me/punch-check` | Where the caller's location stands (`verification`, `allowed`, `enforced`, `zone`, `distance_m`, `note`) without punching |
+| `POST /me/punch-attempts` | Log a punch the device refused before sending it (`kind`, `reason`, location) |
+| `GET /me/documents` · `GET /me/documents/:id` | Their own documents: files on their staff record, files they uploaded, and files HR published to all staff. Any other file is 404 |
+| `GET /me/payslips` | Their own payslips |
+| `POST /me/reviews/:id/sign` | Same as `POST /performance/reviews/:id/sign` |
+
+Also open to every signed-in person: `/me/desk` and the rest of `/me/*`, `/staff-requests` (the store decides
+per caller), `GET /hr-settings`, `GET /staff-payments/mode`. The gateway lets exactly these through on
+sign-in plus `platform.access_erp`.
 
 ### Record-level access (`HR_SCOPE_ENFORCED`)
 
@@ -119,6 +162,8 @@ They answer different questions and will differ mid-year; that is correct, not a
 ### Payroll lifecycle
 
 `POST /payroll/runs {period: "2026-07"}` → **draft** → `POST /payroll/runs/:id/approve` → **approved** → `POST /payroll/runs/:id/post` → **posted**.
+
+The PAYE table is defined by Finance, not chosen per run. Finance sends it with its own service sign-in (`PUT /finance/payroll-tax-table {tax_table: "2023"|"2026"|"", effective_from?, set_by, set_at}`); this service keeps the last value it received, so payroll still runs if Finance is unreachable. `GET /payroll/tax-table?period=YYYY-MM` (`erp.view_payroll`) answers `{tax_table, tax_table_default, source: "finance"|"pay_date", read_at, setting}` — `pay_date` means Finance has not set one (or the period is before its effective date) and the date rule applies. Every run stores `tax_table`, `tax_table_default`, `tax_table_source`, `tax_table_read_at`, and every payslip its `tax_table` (migration 038). `POST /payroll/runs` takes no table.
 
 - Recomputing a period replaces its draft. A posted period is refused (`409 period_posted`).
 - The draft response carries `skipped[]` — employees with no compensation record, who were left out. Show it; a run that quietly covered fewer people looks identical to a correct one.

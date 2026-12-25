@@ -2,8 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Payroll arithmetic.
@@ -31,12 +35,78 @@ type StatutoryRate struct {
 	MonthlyCap   *float64 `json:"monthly_cap,omitempty"`
 }
 
-// round2 is applied at every boundary where a figure becomes money. Payroll is
-// summed across hundreds of payslips and reconciled against a bank file, so a
-// half-cent carried through the arithmetic becomes a variance somebody has to
-// explain.
+// The ways to pro-rate basic pay for unpaid leave, a company setting
+// (hr-settings payroll_pro_rata) as in SAP, Oracle, Workday and Dynamics.
+const (
+	// ProRataFixed30: daily rate = basic ÷ 30 in every month, whole shillings;
+	// earned = daily rate × (30 − unpaid days), whole shillings. The default:
+	// it is Finance's payroll sheet and the HR app, figure for figure.
+	ProRataFixed30 = "fixed_30"
+	// ProRataWorkingDays: basic × (working days − unpaid working days) ÷ working
+	// days, rounded once. What this service did before the setting existed.
+	ProRataWorkingDays = "working_days"
+	// ProRataCalendarDays: as fixed_30 but the divisor is the days in the month.
+	ProRataCalendarDays = "calendar_days"
+)
+
+// ValidProRata reports whether m is a method; empty means the default.
+func ValidProRata(m string) bool {
+	switch m {
+	case "", ProRataFixed30, ProRataWorkingDays, ProRataCalendarDays:
+		return true
+	}
+	return false
+}
+
+// earnedBasic is basic pay after unpaid leave under a pro-rata method.
+//
+// fixed_30 and calendar_days follow Finance and the HR app exactly, including
+// their rounding order: the daily rate is rounded to a whole shilling first,
+// then multiplied by the days worked and rounded again. A month with no unpaid
+// leave pays the contracted basic itself, not round(basic ÷ 30) × 30 (decision
+// 2026-12-22). Days worked never exceed the days in the period and never go
+// below zero.
+func earnedBasic(in PayslipInput) float64 {
+	switch in.ProRata {
+	case ProRataWorkingDays:
+		if in.WorkingDays > 0 && in.UnpaidLeaveDays > 0 {
+			unpaid := math.Min(in.UnpaidLeaveDays, in.WorkingDays)
+			return roundShillings(in.MonthlyBasic * (in.WorkingDays - unpaid) / in.WorkingDays)
+		}
+		return roundShillings(in.MonthlyBasic)
+	default:
+		period := 30.0
+		if in.ProRata == ProRataCalendarDays && in.CalendarDays > 0 {
+			period = in.CalendarDays
+		}
+		worked := math.Max(0, math.Min(period, period-math.Max(0, in.UnpaidCalendar)))
+		if worked >= period {
+			// A full period pays the contracted basic itself (decision 2026-12-22).
+			return roundShillings(math.Max(0, in.MonthlyBasic))
+		}
+		daily := roundShillings(math.Max(0, in.MonthlyBasic) / period)
+		return roundShillings(daily * worked)
+	}
+}
+
+// round2 rounds to the cent. Payroll no longer uses it (see roundShillings);
+// it stays for the day counts in leave, which are not money.
 func round2(v float64) float64 {
 	return math.Round(v*100) / 100
+}
+
+// roundShillings rounds a payroll figure to whole Uganda shillings, half away
+// from zero (half up for the non-negative amounts payroll works in). This is the
+// mode Finance (decimal Round(0)) and the HR app (Math.round) use, so the three
+// engines agree to the shilling. UGX has no minor unit in ISO 4217, and URA
+// PAYE returns and NSSF schedules are in whole shillings.
+//
+// Figures are computed exactly and rounded once, at the point they become a
+// payslip figure: PAYE, each contribution, earned basic, and so on. Net is
+// gross less the already-whole deductions, so it is whole without a rounding of
+// its own and the payslip foots.
+func roundShillings(v float64) float64 {
+	return math.Round(v)
 }
 
 // ComputePAYE applies a progressive scale to chargeable income.
@@ -65,7 +135,7 @@ func ComputePAYE(chargeable float64, bands []TaxBand) float64 {
 	if tax < 0 {
 		return 0
 	}
-	return round2(tax)
+	return roundShillings(tax)
 }
 
 // ContributionOn returns the employee and employer shares of a statutory
@@ -78,7 +148,7 @@ func (r StatutoryRate) ContributionOn(pensionable float64) (employee, employer f
 	if r.MonthlyCap != nil && base > *r.MonthlyCap {
 		base = *r.MonthlyCap
 	}
-	return round2(base * r.EmployeeRate), round2(base * r.EmployerRate)
+	return roundShillings(base * r.EmployeeRate), roundShillings(base * r.EmployerRate)
 }
 
 // PayComponent is one earning or deduction applied to an employee.
@@ -100,9 +170,19 @@ type PayslipInput struct {
 	MonthlyBasic    float64
 	WorkingDays     float64
 	UnpaidLeaveDays float64
-	Components      []PayComponent
-	Bands           []TaxBand
-	Statutory       []StatutoryRate
+	// ProRata is how an unpaid absence reduces basic pay: ProRataFixed30 (the
+	// default, and what Finance's payroll sheet and the HR app do),
+	// ProRataWorkingDays or ProRataCalendarDays. Empty means the default.
+	ProRata string
+	// CalendarDays is the number of days in the pay month, and UnpaidCalendar
+	// the days of unpaid leave counted as calendar days (weekends inside the
+	// leave included). Only the fixed_30 and calendar_days methods read these
+	// two; working_days reads WorkingDays and UnpaidLeaveDays.
+	CalendarDays   float64
+	UnpaidCalendar float64
+	Components     []PayComponent
+	Bands          []TaxBand
+	Statutory      []StatutoryRate
 }
 
 // PayslipLine is one line of the computed payslip.
@@ -148,7 +228,7 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 		EmployeeName:    in.EmployeeName,
 		DepartmentCode:  in.DepartmentCode,
 		Currency:        in.Currency,
-		Basic:           round2(in.MonthlyBasic),
+		Basic:           roundShillings(in.MonthlyBasic),
 		WorkingDays:     in.WorkingDays,
 		UnpaidLeaveDays: in.UnpaidLeaveDays,
 	}
@@ -156,19 +236,16 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 		out.Currency = "UGX"
 	}
 
-	// Unpaid absence reduces the basic pro rata. Unpaid leave that did not
-	// reduce pay would make the leave type's `paid = false` mean nothing.
-	out.EarnedBasic = round2(in.MonthlyBasic)
-	if in.WorkingDays > 0 && in.UnpaidLeaveDays > 0 {
-		unpaid := math.Min(in.UnpaidLeaveDays, in.WorkingDays)
-		out.EarnedBasic = round2(in.MonthlyBasic * (in.WorkingDays - unpaid) / in.WorkingDays)
-	}
+	// Unpaid absence reduces the basic pro rata, by the company's method.
+	// Unpaid leave that did not reduce pay would make the leave type's
+	// `paid = false` mean nothing.
+	out.EarnedBasic = earnedBasic(in)
 
 	seq := 0
 	addLine := func(code, name, kind string, amount float64) {
 		seq++
 		out.Lines = append(out.Lines, PayslipLine{
-			ComponentCode: code, Name: name, Kind: kind, Amount: round2(amount), Seq: seq,
+			ComponentCode: code, Name: name, Kind: kind, Amount: roundShillings(amount), Seq: seq,
 		})
 	}
 	addLine("BASIC", "Basic pay", "earning", out.EarnedBasic)
@@ -179,28 +256,31 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 	pensionable := out.EarnedBasic
 
 	for _, comp := range in.Components {
-		if comp.Amount <= 0 {
+		// Each component is a payslip line in whole shillings, so the lines
+		// add up to the totals printed under them.
+		amount := roundShillings(comp.Amount)
+		if amount <= 0 {
 			continue
 		}
 		switch comp.Kind {
 		case "earning":
-			out.Allowances += comp.Amount
+			out.Allowances += amount
 			if comp.Taxable {
-				taxable += comp.Amount
+				taxable += amount
 			}
 			if comp.Pensionable {
-				pensionable += comp.Amount
+				pensionable += amount
 			}
-			addLine(comp.Code, comp.Name, "earning", comp.Amount)
+			addLine(comp.Code, comp.Name, "earning", amount)
 		case "deduction":
-			out.OtherDeductions += comp.Amount
-			addLine(comp.Code, comp.Name, "deduction", comp.Amount)
+			out.OtherDeductions += amount
+			addLine(comp.Code, comp.Name, "deduction", amount)
 		}
 	}
 
-	out.Allowances = round2(out.Allowances)
-	out.Gross = round2(out.EarnedBasic + out.Allowances)
-	out.TaxableGross = round2(taxable)
+	out.Allowances = roundShillings(out.Allowances)
+	out.Gross = roundShillings(out.EarnedBasic + out.Allowances)
+	out.TaxableGross = roundShillings(taxable)
 
 	for _, rate := range in.Statutory {
 		employee, employer := rate.ContributionOn(pensionable)
@@ -220,8 +300,8 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 			addLine(rate.Code, rate.Name+" (employee)", "statutory", employee)
 		}
 	}
-	out.NSSFEmployee = round2(out.NSSFEmployee)
-	out.NSSFEmployer = round2(out.NSSFEmployer)
+	out.NSSFEmployee = roundShillings(out.NSSFEmployee)
+	out.NSSFEmployer = roundShillings(out.NSSFEmployer)
 
 	// PAYE is charged on employment income. The employee's NSSF contribution is
 	// not an allowable deduction against it in Uganda, so it is not netted off
@@ -231,9 +311,9 @@ func ComputePayslip(in PayslipInput) ComputedPayslip {
 		addLine("PAYE", "PAYE", "statutory", out.PAYE)
 	}
 
-	out.OtherDeductions = round2(out.OtherDeductions)
-	out.TotalDeductions = round2(out.PAYE + out.NSSFEmployee + out.OtherDeductions)
-	out.Net = round2(out.Gross - out.TotalDeductions)
+	out.OtherDeductions = roundShillings(out.OtherDeductions)
+	out.TotalDeductions = roundShillings(out.PAYE + out.NSSFEmployee + out.OtherDeductions)
+	out.Net = roundShillings(out.Gross - out.TotalDeductions)
 
 	return out
 }
@@ -296,4 +376,145 @@ func (s *Store) LoadStatutoryRates(ctx context.Context, asOf time.Time) ([]Statu
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ErrUnknownTaxTable means a table that does not exist was asked for.
+var ErrUnknownTaxTable = errors.New("unknown PAYE table")
+
+// PayrollTaxTableSetting is the PAYE table Finance defined, as last received.
+type PayrollTaxTableSetting struct {
+	// TaxTable is "2023" or "2026"; empty means Finance cleared it.
+	TaxTable string `json:"tax_table"`
+	// EffectiveFrom: the table applies to pay periods ending on or after it.
+	EffectiveFrom *string    `json:"effective_from,omitempty"`
+	SetBy         string     `json:"set_by"`
+	SetAt         *time.Time `json:"set_at,omitempty"`
+	ReceivedAt    time.Time  `json:"received_at"`
+}
+
+// TaxTableChoice is the table a run uses and where it came from.
+type TaxTableChoice struct {
+	Table   string
+	Default string
+	// Source is "finance" or "pay_date".
+	Source string
+	ReadAt *time.Time
+}
+
+// GetTaxTableSetting returns what Finance last sent, or nil if never.
+func (s *Store) GetTaxTableSetting(ctx context.Context) (*PayrollTaxTableSetting, error) {
+	var t PayrollTaxTableSetting
+	var eff *time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT tax_table, effective_from, set_by, set_at, received_at
+		FROM erp_payroll_tax_table_setting WHERE only_row`).
+		Scan(&t.TaxTable, &eff, &t.SetBy, &t.SetAt, &t.ReceivedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if eff != nil {
+		d := eff.Format("2006-01-02")
+		t.EffectiveFrom = &d
+	}
+	return &t, nil
+}
+
+// SetTaxTableSetting stores what Finance sent. Finance keeps the history; this
+// keeps the last value so payroll runs when Finance is unreachable.
+func (s *Store) SetTaxTableSetting(ctx context.Context, in PayrollTaxTableSetting) (*PayrollTaxTableSetting, error) {
+	if in.TaxTable != "" && in.TaxTable != "2023" && in.TaxTable != "2026" {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownTaxTable, in.TaxTable)
+	}
+	var eff any
+	if in.EffectiveFrom != nil && *in.EffectiveFrom != "" {
+		d, err := time.Parse("2006-01-02", *in.EffectiveFrom)
+		if err != nil {
+			return nil, ErrBadInput
+		}
+		eff = d
+	}
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO erp_payroll_tax_table_setting (only_row, tax_table, effective_from, set_by, set_at, received_at)
+		VALUES (TRUE, $1, $2, $3, $4, NOW())
+		ON CONFLICT (only_row) DO UPDATE SET tax_table = EXCLUDED.tax_table,
+		  effective_from = EXCLUDED.effective_from, set_by = EXCLUDED.set_by,
+		  set_at = EXCLUDED.set_at, received_at = NOW()`,
+		in.TaxTable, eff, in.SetBy, in.SetAt); err != nil {
+		return nil, err
+	}
+	return s.GetTaxTableSetting(ctx)
+}
+
+// TaxTableFor is the table a period uses: Finance's setting when it names one
+// that applies to the period, else the table the period's date picks.
+func (s *Store) TaxTableFor(ctx context.Context, scheme string, periodEnd time.Time) (TaxTableChoice, error) {
+	def, err := s.DefaultTaxTable(ctx, scheme, periodEnd)
+	if err != nil {
+		return TaxTableChoice{}, err
+	}
+	choice := TaxTableChoice{Table: def, Default: def, Source: "pay_date"}
+	set, err := s.GetTaxTableSetting(ctx)
+	if err != nil {
+		return TaxTableChoice{}, err
+	}
+	if set == nil || set.TaxTable == "" {
+		return choice, nil
+	}
+	if set.EffectiveFrom != nil && periodEnd.Format("2006-01-02") < *set.EffectiveFrom {
+		return choice, nil
+	}
+	read := set.ReceivedAt
+	choice.Table, choice.Source, choice.ReadAt = set.TaxTable, "finance", &read
+	return choice, nil
+}
+
+// DefaultTaxTable is the code of the table the date picks: the scale in force on asOf.
+func (s *Store) DefaultTaxTable(ctx context.Context, scheme string, asOf time.Time) (string, error) {
+	var code *string
+	err := s.pool.QueryRow(ctx, `
+		SELECT to_char(MAX(effective_from), 'YYYY') FROM erp_tax_bands
+		WHERE scheme = $1 AND effective_from <= $2::date`, scheme, asOf).Scan(&code)
+	if err != nil {
+		return "", err
+	}
+	if code == nil {
+		return "", fmt.Errorf("no %s tax bands effective on %s", scheme, asOf.Format("2006-01-02"))
+	}
+	return *code, nil
+}
+
+// LoadTaxBandsForTable returns the bands of the named table (the newest scale
+// taking effect in that year).
+func (s *Store) LoadTaxBandsForTable(ctx context.Context, scheme, table string) ([]TaxBand, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT seq, lower_bound, upper_bound, rate, base_tax
+		FROM erp_tax_bands
+		WHERE scheme = $1
+		  AND effective_from = (
+		      SELECT MAX(effective_from) FROM erp_tax_bands
+		      WHERE scheme = $1 AND to_char(effective_from, 'YYYY') = $2
+		  )
+		ORDER BY seq`, scheme, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaxBand
+	for rows.Next() {
+		var b TaxBand
+		if err := rows.Scan(&b.Seq, &b.LowerBound, &b.UpperBound, &b.Rate, &b.BaseTax); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownTaxTable, table)
+	}
+	return out, nil
 }

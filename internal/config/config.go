@@ -19,6 +19,9 @@ type Config struct {
 
 	DatabaseURL string
 	AutoMigrate bool
+	// RedisURL is where the HR app's crash reports are kept (Railway's
+	// private Redis address). Unset: crash reports are refused with 503.
+	RedisURL string
 
 	AuthMode                 string
 	JWTIssuer                string
@@ -64,6 +67,13 @@ type Config struct {
 	// platform-go's chainstore (versions, draft then confirm, groups, shared
 	// admin API). Off by default. APPROVAL_CHAINS_FROM_DB.
 	ApprovalChainsFromDB bool
+
+	// ClockGeofenceEnforced refuses a clock-in or clock-out from outside every
+	// site, block and route corridor HR set up, unless a supervisor gives an
+	// override reason. Off by default: a punch is then kept and its verdict
+	// logged for HR. Check every site has a fence before switching it on, or
+	// the people at the sites without one are refused every punch.
+	ClockGeofenceEnforced bool
 
 	// EmployeeGroupSync pushes HR's working roster to the authentication
 	// service's employee group (which carries procurement.request_purchase).
@@ -126,8 +136,10 @@ func Load() (*Config, error) {
 		HRWorkWeek:               getenv("HR_WORK_WEEK", "1,2,3,4,5"),
 		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),
 		PayrollEnabled:           getenv("PAYROLL_ENABLED", "false") == "true",
+		ClockGeofenceEnforced:    getenv("CLOCK_GEOFENCE_ENFORCED", "false") == "true",
 		ApprovalChainsFromDB:     getenv("APPROVAL_CHAINS_FROM_DB", "false") == "true",
 		EmployeeGroupSync:        getenv("EMPLOYEE_GROUP_SYNC", "false") == "true",
+		RedisURL:                 strings.TrimSpace(os.Getenv("REDIS_URL")),
 	}
 
 	interval, err := time.ParseDuration(getenv("EMPLOYEE_GROUP_SYNC_INTERVAL", "15m"))

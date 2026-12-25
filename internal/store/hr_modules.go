@@ -289,11 +289,17 @@ func (s *Store) UpdateHRModuleRecord(ctx context.Context, module string, id uuid
 	}
 	dept := strings.TrimSpace(in.Department)
 	status := strings.TrimSpace(in.Status)
-	data := existing.Data
-	if in.Data != nil {
-		data = in.Data
-		delete(data, "id")
+	// A PATCH changes the fields it names and keeps the rest. Replacing the
+	// whole document meant a screen that saved only a few fields (a grievance's
+	// status and resolution, a site set inactive) wiped everything else.
+	data := map[string]any{}
+	for k, v := range existing.Data {
+		data[k] = v
 	}
+	for k, v := range in.Data {
+		data[k] = v
+	}
+	delete(data, "id")
 	if dept == "" {
 		dept = existing.Department
 	}

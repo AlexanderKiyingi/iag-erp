@@ -150,3 +150,17 @@ func bindJSONCoerced(c *gin.Context, dst any) error {
 	c.Request.Body = io.NopCloser(bytes.NewReader(coerceJSONScalars(raw, dst)))
 	return c.ShouldBindJSON(dst)
 }
+
+// bindOptionalJSON is bindJSONCoerced for a body that may be left out: an empty
+// body leaves dst as it is.
+func bindOptionalJSON(c *gin.Context, dst any) error {
+	raw, err := c.GetRawData()
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(coerceJSONScalars(raw, dst)))
+	return c.ShouldBindJSON(dst)
+}

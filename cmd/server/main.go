@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"iag-erp/backend/internal/crashstore"
 	"log"
 	"net/http"
 	"os"
@@ -135,11 +136,17 @@ func main() {
 		log.Printf("erp: SERVICE_CLIENT_SECRET unset — skipping permissions registration")
 	}
 
+	crash, err := crashstore.New(cfg.RedisURL)
+	if err != nil {
+		log.Fatalf("erp: %v", err)
+	}
+	go crash.LogStatus(ctx)
+
 	api := &handlers.API{Cfg: cfg, Store: st, Audit: auditStore, Bus: bus, Pool: pool, Notify: notify.New(notify.Config{
 		Brokers:  cfg.KafkaBrokers,
 		ClientID: cfg.KafkaClientID,
 		Topic:    cfg.KafkaNotificationsTopic,
-	}), Warehouse: newWarehouseClient(cfg)}
+	}), Warehouse: newWarehouseClient(cfg), Crash: crash}
 	go hourly(ctx, func(ctx context.Context) {
 		if err := st.ApplyExits(ctx); err != nil {
 			log.Printf("closing the records of people who left: %v", err)
