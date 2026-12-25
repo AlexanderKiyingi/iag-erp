@@ -227,6 +227,9 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// The HR app's crash reports: any signed-in person sends theirs; the
 		// list is for admins.
 		v1.POST("/me/crash-reports", api.SaveMyCrashReports)
+		// Emails about a leave request or payroll run, written by the HR app,
+		// sent through the notifications service.
+		v1.POST("/me/request-emails", api.SendMyRequestEmails)
 		v1.GET("/hr-settings/changes", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ListSettingChanges)
 		v1.POST("/hr-settings/changes/:id/:action", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ActOnSettingChange)
 		v1.POST("/grievances", appmw.RequirePermission("erp.change_hr_records"), api.RecordGrievance)
