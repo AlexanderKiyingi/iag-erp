@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -698,7 +701,7 @@ func (a *API) AdvanceCase(c *gin.Context) {
 // ---------------------------------------------------------------------------
 
 func (a *API) ListCourses(c *gin.Context) {
-	items, err := a.Store.ListCourses(c.Request.Context(), c.Query("mandatory") == "true")
+	items, err := a.Store.ListCourses(c.Request.Context(), c.Query("mandatory") == "true", c.Query("include_inactive") == "true")
 	if err != nil {
 		writeStoreError(c, err)
 		return
@@ -785,6 +788,95 @@ func (a *API) UpdateEnrolment(c *gin.Context) {
 	item, err := a.Store.UpdateEnrolment(c.Request.Context(), id, body)
 	if err != nil {
 		writeLifecycleError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}
+
+// bindPatch reads a PATCH body and also reports which keys it named. The
+// store merges: a key that is not in the body keeps the record's value, and a
+// key sent as null or blank is the only way to clear an optional field.
+func bindPatch(c *gin.Context, dst any) (map[string]bool, error) {
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		return nil, err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return nil, err
+	}
+	present := make(map[string]bool, len(keys))
+	for k := range keys {
+		present[k] = true
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	if err := bindJSONCoerced(c, dst); err != nil {
+		return nil, err
+	}
+	return present, nil
+}
+
+func (a *API) UpdateCourse(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	if !a.requireUnrestricted(c) {
+		return
+	}
+	var body store.PatchCourseInput
+	present, err := bindPatch(c, &body)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	body.Present = present
+	item, err := a.Store.UpdateCourse(c.Request.Context(), id, body)
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}
+
+func (a *API) UpdateRequisition(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	var body store.PatchRequisitionInput
+	present, err := bindPatch(c, &body)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	body.Present = present
+	item, err := a.Store.UpdateRequisition(c.Request.Context(), id, body)
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}
+
+func (a *API) UpdateReviewCycle(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	if !a.requireUnrestricted(c) {
+		return
+	}
+	var body store.PatchCycleInput
+	present, err := bindPatch(c, &body)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	body.Present = present
+	item, err := a.Store.UpdateReviewCycle(c.Request.Context(), id, body)
+	if err != nil {
+		writeStoreError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, item)
