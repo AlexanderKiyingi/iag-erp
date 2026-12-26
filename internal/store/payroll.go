@@ -700,7 +700,14 @@ func (s *Store) PostPayrollRun(ctx context.Context, id uuid.UUID) (*PayrollRun, 
 	}
 
 	if txPub, ok := s.events.(TxEventPublisher); ok {
+		// Salary cost per department, however small (HR/Finance plan D3):
+		// Finance books 5200/5210 against each department's cost centre.
+		departments, err := payrollRunDepartmentsTx(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
 		if err := txPub.PublishTx(ctx, tx, events.TypePayrollRunPosted, map[string]any{
+			"departments":      departments,
 			"run_ref":          run.RunRef,
 			"period":           run.Period,
 			"currency":         run.Currency,
@@ -736,4 +743,38 @@ func (s *Store) CancelPayrollRun(ctx context.Context, id uuid.UUID) (*PayrollRun
 		return nil, ErrConflict
 	}
 	return s.GetPayrollRun(ctx, id)
+}
+
+// PayrollRunDepartment is one department's share of a run's cost: gross pay
+// and the employer's NSSF, which together are what the department's budget
+// carries. Code is the payslip's HR department code; "" for people with none.
+type PayrollRunDepartment struct {
+	Code         string  `json:"code"`
+	Gross        float64 `json:"gross"`
+	EmployerNSSF float64 `json:"employer_nssf"`
+	People       int     `json:"people"`
+}
+
+// payrollRunDepartmentsTx sums a run's payslips by department, largest first.
+// Every department is listed, however small. The sums are rounded to cents so
+// they add up to the run's own totals, which Finance checks before splitting.
+func payrollRunDepartmentsTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID) ([]PayrollRunDepartment, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT COALESCE(NULLIF(btrim(department_code), ''), ''), ROUND(SUM(gross)::numeric, 2)::float8,
+		       ROUND(SUM(nssf_employer)::numeric, 2)::float8, COUNT(*)
+		FROM erp_payslips WHERE run_id = $1
+		GROUP BY 1 ORDER BY 2 DESC, 1`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PayrollRunDepartment{}
+	for rows.Next() {
+		var d PayrollRunDepartment
+		if err := rows.Scan(&d.Code, &d.Gross, &d.EmployerNSSF, &d.People); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }

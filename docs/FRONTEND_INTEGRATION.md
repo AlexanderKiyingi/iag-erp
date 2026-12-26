@@ -273,7 +273,7 @@ Delete: `{ "action": "delete", "po_num": "PO-2026-001" }`
 | `erp.leave.cancelled` | Leave cancelled |
 | `erp.leave.balance_changed` | Entitlement earned/taken changed — the side finance accrues the liability from |
 | `erp.employee.rate_changed` | Pay rate set. Carries the **derived daily rate only** — never gross or benefits |
-| `erp.payroll.run_posted` | Payroll released. Period totals only; finance books the journal from it |
+| `erp.payroll.run_posted` | Payroll released. Period totals, plus `departments: [{code, gross, employer_nssf, people}]` (every department, however small; `code` "" for people with none). Finance books the journal from it, salary cost per department |
 | `erp.production_order.created` | PO created |
 | `erp.production_order.updated` | PO updated |
 | `erp.production_order.deleted` | PO deleted |
