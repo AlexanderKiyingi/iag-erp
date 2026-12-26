@@ -28,10 +28,10 @@ import (
 // travel money into expense with nothing to pay.
 
 // SetStaffPaymentsInFinance switches the hand-over on. Called once at boot.
-func (s *Store) SetStaffPaymentsInFinance(on bool) { s.staffPaymentsInFinance = on }
+func (s *Store) SetStaffPaymentsInFinance(on bool) { s.staffPaymentsInFinance.Store(on) }
 
 // StaffPaymentsInFinance reports whether Finance pays staff money.
-func (s *Store) StaffPaymentsInFinance() bool { return s.staffPaymentsInFinance }
+func (s *Store) StaffPaymentsInFinance() bool { return s.staffPaymentsInFinance.Load() }
 
 // errPaidInFinance refuses paying on HR's Pay desk once Finance pays.
 func errPaidInFinance() error {
@@ -190,7 +190,7 @@ func handOverCasualDays(ctx context.Context, q querier, day *time.Time) error {
 // were paid outside it and handing them over could pay them twice. Running it
 // again changes nothing.
 func (s *Store) HandOverWaiting(ctx context.Context) (int, error) {
-	if !s.staffPaymentsInFinance {
+	if !s.StaffPaymentsInFinance() {
 		return 0, nil
 	}
 	var before, after int

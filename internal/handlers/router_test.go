@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
 	"net/http/httptest"
 	"testing"
 
@@ -48,9 +49,10 @@ func TestRouterBuilds(t *testing.T) {
 	}
 }
 
-// Payroll is behind a flag. With it off the routes must not be registered at
-// all: an endpoint that answers "unauthorised" is an endpoint that is switched
-// on, and payroll should not be reachable where the tax tables are unreviewed.
+// Payroll is behind a switch HR can change while the service runs, so its
+// routes are always registered. While payroll is off every one of them answers
+// 404 payroll_off before any permission is checked; while it is on they reach
+// their permission check (here 401/403: the test router signs nobody in).
 func TestPayrollRoutesAreGatedByFlag(t *testing.T) {
 	payrollRoutes := []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/payroll/runs"},
@@ -71,17 +73,23 @@ func TestPayrollRoutesAreGatedByFlag(t *testing.T) {
 		{http.MethodGet, "/api/v1/payroll/runs/:id/approvals"},
 	}
 
-	off := newTestRouter(t, false)
-	for _, r := range payrollRoutes {
-		if hasRoute(off, r.method, r.path) {
-			t.Fatalf("%s %s is registered with PAYROLL_ENABLED off", r.method, r.path)
-		}
-	}
 
+	off := newTestRouter(t, false)
 	on := newTestRouter(t, true)
 	for _, r := range payrollRoutes {
-		if !hasRoute(on, r.method, r.path) {
-			t.Fatalf("%s %s is missing with PAYROLL_ENABLED on", r.method, r.path)
+		if !hasRoute(off, r.method, r.path) || !hasRoute(on, r.method, r.path) {
+			t.Fatalf("%s %s is not registered", r.method, r.path)
+		}
+		path := strings.ReplaceAll(r.path, ":id", "00000000-0000-0000-0000-000000000001")
+		rec := httptest.NewRecorder()
+		off.ServeHTTP(rec, httptest.NewRequest(r.method, path, nil))
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "payroll_off") {
+			t.Fatalf("%s %s with payroll off = %d %s, want 404 payroll_off", r.method, path, rec.Code, rec.Body)
+		}
+		rec = httptest.NewRecorder()
+		on.ServeHTTP(rec, httptest.NewRequest(r.method, path, nil))
+		if strings.Contains(rec.Body.String(), "payroll_off") {
+			t.Fatalf("%s %s with payroll on still answers payroll_off", r.method, path)
 		}
 	}
 }

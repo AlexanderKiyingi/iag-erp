@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"iag-erp/backend/internal/notify"
 	"iag-erp/backend/internal/outbox"
 	"iag-erp/backend/internal/store"
+	"iag-erp/backend/internal/switches"
 	"iag-erp/backend/internal/warehouse"
 )
 
@@ -86,10 +88,37 @@ func main() {
 	}
 	// Leave is charged in working days, so the work week decides what a leave
 	// request costs and what the resulting liability is worth.
-	st.SetWorkWeek(store.ParseWorkWeek(cfg.HRWorkWeek))
-	st.SetHRDepartment(cfg.HRBirthdayDepartmentCode)
-	st.SetLeaveCheckBasis(cfg.HRLeaveCheckBasis)
-	st.SetStaffPaymentsInFinance(cfg.StaffPaymentsInFinance)
+	// HR can change these in the HR app's Settings while the service runs; a
+	// value saved there wins over the Railway variable read into cfg.
+	sw := switches.New(pool, map[string]string{
+		switches.KeyPayroll:        strconv.FormatBool(cfg.PayrollEnabled),
+		switches.KeyStaffPayments:  strconv.FormatBool(cfg.StaffPaymentsInFinance),
+		switches.KeyScope:          strconv.FormatBool(cfg.HRScopeEnforced),
+		switches.KeyGeofence:       strconv.FormatBool(cfg.ClockGeofenceEnforced),
+		switches.KeyWorkWeek:       cfg.HRWorkWeek,
+		switches.KeyLeaveBasis:     cfg.HRLeaveCheckBasis,
+		switches.KeyHRDepartment:   cfg.HRBirthdayDepartmentCode,
+		switches.KeyRosterSync:     strconv.FormatBool(cfg.EmployeeGroupSync),
+		switches.KeyRosterInterval: cfg.EmployeeGroupSyncInterval.String(),
+	})
+	sw.SetPayrollBlockers(st.PayrollBlockers)
+	roster := newRosterSync(ctx, cfg, st)
+	applySwitches := func() {
+		st.SetWorkWeek(store.ParseWorkWeek(sw.Value(switches.KeyWorkWeek)))
+		st.SetHRDepartment(sw.Value(switches.KeyHRDepartment))
+		st.SetLeaveCheckBasis(sw.Value(switches.KeyLeaveBasis))
+		st.SetStaffPaymentsInFinance(sw.Bool(switches.KeyStaffPayments))
+		interval, _ := time.ParseDuration(sw.Value(switches.KeyRosterInterval))
+		roster.Apply(sw.Bool(switches.KeyRosterSync), interval)
+	}
+	// The Railway values first, so the service works even if the saved values
+	// cannot be read yet; then whatever HR saved.
+	applySwitches()
+	sw.OnChange(applySwitches)
+	if err := sw.Refresh(ctx); err != nil {
+		log.Printf("erp: reading the HR switches saved in the HR app (using the Railway values): %v", err)
+	}
+	go sw.Run(ctx, 30*time.Second)
 	auditStore := auditlog.NewStore(pool)
 	outboxStore := outbox.NewStore(pool)
 
@@ -128,8 +157,6 @@ func main() {
 		Verifier: verifier,
 	})
 
-	startEmployeeGroupSync(ctx, cfg, st)
-
 	if cfg.AuthMode == "jwt" && cfg.ServiceClientSecret != "" {
 		go registerPermissionsLoop(ctx, cfg)
 	} else if cfg.AuthMode == "jwt" {
@@ -146,7 +173,7 @@ func main() {
 		Brokers:  cfg.KafkaBrokers,
 		ClientID: cfg.KafkaClientID,
 		Topic:    cfg.KafkaNotificationsTopic,
-	}), Warehouse: newWarehouseClient(cfg), Crash: crash}
+	}), Warehouse: newWarehouseClient(cfg), Crash: crash, Switches: sw}
 	go hourly(ctx, func(ctx context.Context) {
 		if err := st.ApplyExits(ctx); err != nil {
 			log.Printf("closing the records of people who left: %v", err)

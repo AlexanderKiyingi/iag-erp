@@ -336,7 +336,7 @@ func (s *Store) hrDepartmentPeople(ctx context.Context) ([]celebrant, error) {
 }
 
 func (s *Store) hrDepartmentCode() string {
-	if code := strings.ToUpper(strings.TrimSpace(s.hrDepartment)); code != "" {
+	if code := strings.ToUpper(strings.TrimSpace(loadText(&s.hrDepartment))); code != "" {
 		return code
 	}
 	return "HR"

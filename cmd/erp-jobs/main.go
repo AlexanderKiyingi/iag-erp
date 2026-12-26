@@ -14,6 +14,7 @@ import (
 	"iag-erp/backend/internal/employeesync"
 	"iag-erp/backend/internal/notify"
 	"iag-erp/backend/internal/store"
+	"iag-erp/backend/internal/switches"
 )
 
 func main() {
@@ -94,7 +95,12 @@ func runLeaveReconcile(ctx context.Context, st *store.Store) {
 // runCelebrations sends today's celebration messages. The log in the
 // database keeps it from sending anything the server already sent.
 func runCelebrations(ctx context.Context, st *store.Store, cfg *config.Config, force bool) {
-	st.SetHRDepartment(cfg.HRBirthdayDepartmentCode)
+	// HR may have changed the department in the HR app's Settings.
+	sw := switches.New(st.Pool(), map[string]string{switches.KeyHRDepartment: cfg.HRBirthdayDepartmentCode})
+	if err := sw.Refresh(ctx); err != nil {
+		log.Printf("reading the HR department saved in the HR app (using HR_BIRTHDAY_DEPARTMENT_CODE): %v", err)
+	}
+	st.SetHRDepartment(sw.Value(switches.KeyHRDepartment))
 	pub := notify.New(notify.Config{
 		Brokers:  cfg.KafkaBrokers,
 		ClientID: cfg.KafkaClientID,

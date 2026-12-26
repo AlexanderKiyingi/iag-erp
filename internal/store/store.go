@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -39,38 +40,47 @@ var (
 )
 
 type Store struct {
-	pool            *pgxpool.Pool
-	events          EventPublisher
-	rosterChanged   func()
-	workWeek        WorkWeek
-	leaveCheckBasis string
-	hrDepartment    string
+	pool          *pgxpool.Pool
+	events        EventPublisher
+	rosterChanged func()
+	// The four policies below can change while the service runs (HR changes
+	// them in the HR app's Settings), so they are swapped atomically.
+	workWeek        atomic.Pointer[WorkWeek]
+	leaveCheckBasis atomic.Pointer[string]
+	hrDepartment    atomic.Pointer[string]
 	// staffPaymentsInFinance: Finance pays staff money, not HR's Pay desk.
-	staffPaymentsInFinance bool
+	staffPaymentsInFinance atomic.Bool
 	// chains holds the payroll and leave desk lists when APPROVAL_CHAINS_FROM_DB
 	// is on; nil keeps the desks in code. See approval_chain_store.go.
 	chains *chainstore.Store
 }
 
+func loadText(p *atomic.Pointer[string]) string {
+	if v := p.Load(); v != nil {
+		return *v
+	}
+	return ""
+}
+
 // SetHRDepartment names the department whose people are HR, for the notes
 // celebrations send HR. Empty is "HR".
-func (s *Store) SetHRDepartment(code string) { s.hrDepartment = code }
+func (s *Store) SetHRDepartment(code string) { s.hrDepartment.Store(&code) }
 
 // SetLeaveCheckBasis selects which balance a new leave request is checked
 // against: the year's entitlement, or what has accrued by the request date.
-// Called once at boot; an unrecognised value keeps the entitlement default.
+// An unrecognised value keeps the policy in force.
 func (s *Store) SetLeaveCheckBasis(basis string) {
 	if basis == LeaveBasisAccrual || basis == LeaveBasisEntitlement {
-		s.leaveCheckBasis = basis
+		s.leaveCheckBasis.Store(&basis)
 	}
 }
 
 // LeaveCheckBasis is the policy in force.
 func (s *Store) LeaveCheckBasis() string {
-	if s.leaveCheckBasis == "" {
-		return LeaveBasisEntitlement
+	if v := loadText(&s.leaveCheckBasis); v != "" {
+		return v
 	}
-	return s.leaveCheckBasis
+	return LeaveBasisEntitlement
 }
 
 func New(pool *pgxpool.Pool) *Store {

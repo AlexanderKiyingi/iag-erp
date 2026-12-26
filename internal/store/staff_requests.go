@@ -789,7 +789,7 @@ func (s *Store) requestMoved(ctx context.Context, tx pgx.Tx, id uuid.UUID, actio
 	if _, err := tx.Exec(ctx, `UPDATE erp_staff_requests SET stage = $2, updated_at = NOW() WHERE id = $1`, id, to); err != nil {
 		return err
 	}
-	if s.staffPaymentsInFinance {
+	if s.StaffPaymentsInFinance() {
 		if err := s.handOver(ctx, tx, id, action, to); err != nil {
 			return err
 		}
@@ -825,7 +825,7 @@ func (s *Store) requestMoved(ctx context.Context, tx pgx.Tx, id uuid.UUID, actio
 
 // readyToPayNote is what the person hears when every desk has approved.
 func (s *Store) readyToPayNote() string {
-	if s.staffPaymentsInFinance {
+	if s.StaffPaymentsInFinance() {
 		return " was approved and has gone to Finance to pay"
 	}
 	return " was approved and is ready to pay"
@@ -941,7 +941,7 @@ func (s *Store) PayStaffRequests(ctx context.Context, ids []uuid.UUID, method st
 	if !d.Finance || d.EmployeeNo == "" {
 		return nil, ErrForbidden
 	}
-	if s.staffPaymentsInFinance {
+	if s.StaffPaymentsInFinance() {
 		return nil, errPaidInFinance()
 	}
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })

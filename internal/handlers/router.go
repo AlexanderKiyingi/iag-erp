@@ -247,6 +247,17 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// Emails about a leave request or payroll run, written by the HR app,
 		// sent through the notifications service.
 		v1.POST("/me/request-emails", api.SendMyRequestEmails)
+		// The HR service switches (payroll on/off, record scope, work week, ...).
+		// HR changes them; Finance and the Director confirm a critical one going
+		// on. The handlers check which desk the caller holds.
+		switchReaders := appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll")
+		v1.GET("/hr-settings/switches", switchReaders, api.ListSwitches)
+		// PATCH too: the HR app's request lane forwards GET/POST/PATCH/DELETE only.
+		v1.PUT("/hr-settings/switches/:key", appmw.RequirePermission("erp.change_hr_records"), api.SetSwitch)
+		v1.PATCH("/hr-settings/switches/:key", appmw.RequirePermission("erp.change_hr_records"), api.SetSwitch)
+		v1.POST("/hr-settings/switches/:key/reset", appmw.RequirePermission("erp.change_hr_records"), api.ResetSwitch)
+		v1.GET("/hr-settings/switches/:key/history", switchReaders, api.SwitchHistory)
+		v1.POST("/hr-settings/switch-changes/:id/:action", switchReaders, api.ActOnSwitchChange)
 		v1.GET("/hr-settings/changes", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ListSettingChanges)
 		v1.POST("/hr-settings/changes/:id/:action", appmw.RequireAnyPermission("erp.change_hr_records", "erp.post_payroll", "erp.approve_payroll"), api.ActOnSettingChange)
 		v1.POST("/grievances", appmw.RequirePermission("erp.change_hr_records"), api.RecordGrievance)
@@ -373,33 +384,37 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		hrModules.PATCH("/:id", appmw.RequirePermission("erp.change_hr_records"), api.UpdateHRModuleRecord)
 		hrModules.DELETE("/:id", appmw.RequirePermission("erp.change_hr_records"), api.DeleteHRModuleRecord)
 
-		// Payroll is behind PAYROLL_ENABLED. It computes statutory deductions
+		// Payroll is behind a switch. It computes statutory deductions
 		// against live pay data, and it should not be reachable anywhere the
 		// seeded tax bands have not been reviewed against the current gazette.
-		if deps.PayrollEnabled {
-			v1.GET("/payroll/components", appmw.RequirePermission("erp.view_payroll"), api.ListPayComponentDefinitions)
-			v1.GET("/payroll/runs", appmw.RequirePermission("erp.view_payroll"), api.ListPayrollRuns)
-			v1.GET("/payroll/runs/:id", appmw.RequirePermission("erp.view_payroll"), api.GetPayrollRun)
-			v1.GET("/payroll/runs/:id/payslips", appmw.RequirePermission("erp.view_payroll"), api.ListPayslips)
-			v1.POST("/payroll/runs", appmw.RequirePermission("erp.run_payroll"), api.CreatePayrollRun)
-			v1.GET("/payroll/tax-table", appmw.RequirePermission("erp.view_payroll"), api.GetTaxTable)
+		// Payroll can be switched off in the HR app's Settings (or with
+		// PAYROLL_ENABLED). The routes are always there; while it is off they
+		// answer 404 payroll_off before any permission is checked.
+		pay := v1.Group("/payroll", api.requirePayroll(deps.PayrollEnabled))
+		{
+			pay.GET("/components", appmw.RequirePermission("erp.view_payroll"), api.ListPayComponentDefinitions)
+			pay.GET("/runs", appmw.RequirePermission("erp.view_payroll"), api.ListPayrollRuns)
+			pay.GET("/runs/:id", appmw.RequirePermission("erp.view_payroll"), api.GetPayrollRun)
+			pay.GET("/runs/:id/payslips", appmw.RequirePermission("erp.view_payroll"), api.ListPayslips)
+			pay.POST("/runs", appmw.RequirePermission("erp.run_payroll"), api.CreatePayrollRun)
+			pay.GET("/tax-table", appmw.RequirePermission("erp.view_payroll"), api.GetTaxTable)
 			// Inside the PayrollEnabled group on purpose: the flag also gates listing,
 			// approving and posting, so a run that could be created but never read,
 			// approved or posted would be a write-only hole.
-			v1.POST("/payroll/external-runs", appmw.RequirePermission("erp.run_payroll"), api.RecordExternalPayrollRun)
-			v1.POST("/payroll/runs/:id/cancel", appmw.RequirePermission("erp.run_payroll"), api.CancelPayrollRun)
+			pay.POST("/external-runs", appmw.RequirePermission("erp.run_payroll"), api.RecordExternalPayrollRun)
+			pay.POST("/runs/:id/cancel", appmw.RequirePermission("erp.run_payroll"), api.CancelPayrollRun)
 			// Approving and posting are separate permissions from running,
 			// because separation of duties enforced only inside one grant is
 			// separation anybody holding that grant can undo.
-			v1.POST("/payroll/runs/:id/approve", appmw.RequirePermission("erp.approve_payroll"), api.ApprovePayrollRun)
-			v1.POST("/payroll/runs/:id/post", appmw.RequirePermission("erp.post_payroll"), api.PostPayrollRun)
+			pay.POST("/runs/:id/approve", appmw.RequirePermission("erp.approve_payroll"), api.ApprovePayrollRun)
+			pay.POST("/runs/:id/post", appmw.RequirePermission("erp.post_payroll"), api.PostPayrollRun)
 			// The approval desks. Guarded here with erp.run_payroll, the
 			// weakest permission any hop can need; the handler raises that to
 			// erp.approve_payroll for CEO sign-off and erp.post_payroll for the
 			// Finance release, because route middleware runs before the body is
 			// read and cannot know which desk is being asked for.
-			v1.POST("/payroll/runs/:id/chain", appmw.RequirePermission("erp.run_payroll"), api.PayrollRunChain)
-			v1.GET("/payroll/runs/:id/approvals", appmw.RequirePermission("erp.view_payroll"), api.ListPayrollRunApprovals)
+			pay.POST("/runs/:id/chain", appmw.RequirePermission("erp.run_payroll"), api.PayrollRunChain)
+			pay.GET("/runs/:id/approvals", appmw.RequirePermission("erp.view_payroll"), api.ListPayrollRunApprovals)
 		}
 
 		v1.GET("/reports", appmw.RequirePermission("erp.view_hr_overview"), api.HRReport)
@@ -435,7 +450,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			adminRead.GET("/audit-logs", api.ListAPIAuditLogs)
 			adminRead.GET("/monitoring/summary", api.MonitoringSummary)
 			adminRead.GET("/config", api.AdminConfig)
-			adminRead.GET("/settings", gin.WrapF(SettingsRegistry(api.Cfg).Handler()))
+			adminRead.GET("/settings", api.AdminSettings)
 			adminRead.GET("/integrations/calls", api.ListIntegrationCalls)
 			adminRead.GET("/crash-reports", api.ListCrashReports)
 			adminRead.POST("/jobs/leave-reconcile", api.ReconcileLeaveStatuses)
