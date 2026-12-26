@@ -17,9 +17,12 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+
+	"github.com/alvor-technologies/iag-platform-go/approvalchain"
 
 	appmw "iag-erp/backend/internal/middleware"
 	"iag-erp/backend/internal/store"
@@ -47,14 +50,82 @@ these is that a holder of one is deliberately not a holder of the next -- and a
 403 that does not say which grant is missing sends somebody to the wrong
 administrator.
 */
-func gateChainHop(c *gin.Context, subject store.ApprovalSubject, in store.ChainInput) bool {
+func (a *API) gateChainHop(c *gin.Context, subject store.ApprovalSubject, id uuid.UUID, in store.ChainInput) bool {
 	code := store.ChainPermission(subject, in.Action, in.ToStage)
-	if code == "" || appmw.AllowsPermission(c, code) {
+	if code != "" && !appmw.AllowsPermission(c, code) {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error":               "permission denied: " + code,
+			"required_permission": code,
+		})
+		return false
+	}
+	return a.gateStoredDesk(c, subject, id, in)
+}
+
+/*
+gateStoredDesk applies what the stored chain adds to the code's own check, when
+APPROVAL_CHAINS_FROM_DB is on: the permission the desk itself asks for, and the
+groups (or role patterns) that may act at it. It only ever narrows -- the
+permission the code requires above is checked first and cannot be loosened.
+
+A desk that names no group (the seeded ones) adds nothing, so the answer is the
+same as with the switch off.
+*/
+func (a *API) gateStoredDesk(c *gin.Context, subject store.ApprovalSubject, id uuid.UUID, in store.ChainInput) bool {
+	if a.Store.ChainStore() == nil || strings.ToLower(strings.TrimSpace(in.Action)) != "advance" {
+		return true
+	}
+	desk, ok, err := a.Store.ChainDeskFor(c.Request.Context(), subject, id, in.ToStage)
+	if err != nil {
+		writeStoreError(c, err)
+		return false
+	}
+	if !ok {
+		// Not a desk of this version: the store refuses it with the right error.
+		return true
+	}
+	if p := strings.TrimSpace(desk.RequiredPerm); p != "" && !appmw.AllowsPermission(c, p) {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error":               "permission denied: " + p,
+			"required_permission": p,
+		})
+		return false
+	}
+	if !store.DeskRestrictsHolders(desk) {
+		return true
+	}
+	claims, hasClaims := appmw.PlatformClaims(c)
+	if !hasClaims || claims == nil {
+		// No token: local or unwired deployment, as AllowsPermission treats it.
+		return true
+	}
+	actor := approvalchain.Actor{
+		ID:     claims.Email,
+		Roles:  claims.Groups,
+		Groups: claims.Groups,
+		Admin:  claims.IsSuperuser || claims.IsStaff,
+	}
+	// The engine compiles role patterns when a chain is built, so build a
+	// one-desk chain to ask the same question the engine would.
+	reg, err := approvalchain.NewRegistry(approvalchain.Chain{
+		Key: "desk", AllowAutoApprove: true,
+		Desks: []approvalchain.Desk{{
+			Key: approvalchain.DeskKey(desk.Key), Groups: desk.Groups, RolePatterns: desk.RolePatterns,
+		}},
+	})
+	if err != nil {
+		writeStoreError(c, err)
+		return false
+	}
+	ch, _ := reg.Get("desk")
+	if holder, found := ch.Desk(approvalchain.DeskKey(desk.Key)); found && holder.Holds(actor) {
 		return true
 	}
 	c.JSON(http.StatusForbidden, gin.H{
-		"error":               "permission denied: " + code,
-		"required_permission": code,
+		"error":  "this desk is held by " + strings.Join(desk.Groups, ", "),
+		"code":   "not_desk_holder",
+		"desk":   desk.Key,
+		"groups": desk.Groups,
 	})
 	return false
 }
@@ -70,7 +141,7 @@ func (a *API) PayrollRunChain(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !gateChainHop(c, store.SubjectPayrollRun, in) {
+	if !a.gateChainHop(c, store.SubjectPayrollRun, id, in) {
 		return
 	}
 	// Who acted is recorded from the session, never from the body: a trail an
@@ -102,7 +173,7 @@ func (a *API) LeaveRequestChain(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !gateChainHop(c, store.SubjectLeaveRequest, in) {
+	if !a.gateChainHop(c, store.SubjectLeaveRequest, id, in) {
 		return
 	}
 
@@ -168,5 +239,17 @@ func (a *API) listApprovals(c *gin.Context, subject store.ApprovalSubject) {
 		writeStoreError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "stages": store.ChainStages(subject)})
+	// With stored chains on, the stages are those of the version this subject
+	// is pinned to, and chain names that version. Off: the code's list, and no
+	// chain key.
+	stages, pin, err := a.Store.ChainStagesFor(c.Request.Context(), subject, id)
+	if err != nil {
+		writeStoreError(c, err)
+		return
+	}
+	out := gin.H{"items": items, "stages": stages}
+	if pin != "" {
+		out["chain"] = pin
+	}
+	c.JSON(http.StatusOK, out)
 }

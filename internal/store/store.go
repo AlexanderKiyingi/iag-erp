@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 )
 
 var (
@@ -48,6 +50,9 @@ type Store struct {
 	hrDepartment    atomic.Pointer[string]
 	// staffPaymentsInFinance: Finance pays staff money, not HR's Pay desk.
 	staffPaymentsInFinance atomic.Bool
+	// chains holds the payroll and leave desk lists when APPROVAL_CHAINS_FROM_DB
+	// is on; nil keeps the desks in code. See approval_chain_store.go.
+	chains *chainstore.Store
 }
 
 func loadText(p *atomic.Pointer[string]) string {

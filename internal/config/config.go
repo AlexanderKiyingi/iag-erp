@@ -63,6 +63,10 @@ type Config struct {
 	// computes statutory deductions against live pay data, and it should not be
 	// reachable anywhere the tax tables have not been reviewed.
 	PayrollEnabled bool
+	// ApprovalChainsFromDB moves the payroll and leave desk lists onto
+	// platform-go's chainstore (versions, draft then confirm, groups, shared
+	// admin API). Off by default. APPROVAL_CHAINS_FROM_DB.
+	ApprovalChainsFromDB bool
 
 	// ClockGeofenceEnforced refuses a clock-in or clock-out from outside every
 	// site, block and route corridor HR set up, unless a supervisor gives an
@@ -133,6 +137,7 @@ func Load() (*Config, error) {
 		HRLeaveCheckBasis:        strings.ToLower(getenv("HR_LEAVE_CHECK_BASIS", "entitlement")),
 		PayrollEnabled:           getenv("PAYROLL_ENABLED", "false") == "true",
 		ClockGeofenceEnforced:    getenv("CLOCK_GEOFENCE_ENFORCED", "false") == "true",
+		ApprovalChainsFromDB:     getenv("APPROVAL_CHAINS_FROM_DB", "false") == "true",
 		EmployeeGroupSync:        getenv("EMPLOYEE_GROUP_SYNC", "false") == "true",
 		RedisURL:                 strings.TrimSpace(os.Getenv("REDIS_URL")),
 	}
