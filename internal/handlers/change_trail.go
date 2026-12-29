@@ -35,9 +35,10 @@ import (
 // trailBodyLimit is how much of an answer is kept to name the record.
 const trailBodyLimit = 64 << 10
 
-// Routes that take a POST but change nothing.
+// Routes that take a POST but change nothing in HR.
 var trailSkip = map[string]bool{
 	"/api/v1/me/punch-check": true,
+	"/api/v1/me/app-changes": true,
 }
 
 /*
