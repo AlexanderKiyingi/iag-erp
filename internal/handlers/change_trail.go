@@ -39,6 +39,8 @@ const trailBodyLimit = 64 << 10
 var trailSkip = map[string]bool{
 	"/api/v1/me/punch-check": true,
 	"/api/v1/me/app-changes": true,
+	// Other apps' settings go on their own app's history.
+	"/api/v1/app-settings/:name": true,
 }
 
 /*
