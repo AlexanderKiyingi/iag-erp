@@ -244,6 +244,10 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// The HR app's crash reports: any signed-in person sends theirs; the
 		// list is for admins.
 		v1.POST("/me/crash-reports", api.SaveMyCrashReports)
+		// Who changed what in the other IAG apps. Anyone signed in adds theirs;
+		// admins read an app's whole history, others their own part of it.
+		v1.POST("/me/app-changes", api.SaveMyAppChanges)
+		v1.GET("/app-changes", api.ListAppChanges)
 		// Emails about a leave request or payroll run, written by the HR app,
 		// sent through the notifications service.
 		v1.POST("/me/request-emails", api.SendMyRequestEmails)
