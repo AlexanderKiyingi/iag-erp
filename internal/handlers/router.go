@@ -248,6 +248,11 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// admins read an app's whole history, others their own part of it.
 		v1.POST("/me/app-changes", api.SaveMyAppChanges)
 		v1.GET("/app-changes", api.ListAppChanges)
+		// The other apps' settings: read by anyone signed in, changed by that
+		// app's administrators (checked in the handler, per app).
+		v1.GET("/app-settings", api.ListPerAppSettings)
+		v1.GET("/app-settings/:name", api.GetPerAppSetting)
+		v1.PUT("/app-settings/:name", api.PutPerAppSetting)
 		// Emails about a leave request or payroll run, written by the HR app,
 		// sent through the notifications service.
 		v1.POST("/me/request-emails", api.SendMyRequestEmails)
