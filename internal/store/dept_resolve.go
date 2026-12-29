@@ -44,10 +44,11 @@ func ResolvePlantFilter(input string) string {
 	aliases := map[string]string{
 		"Africa Coffee Park · Ntungamo": "kampala",
 		"Kampala Regional Office":       "kampala",
-		"Mbarara Processing Unit":       "mbale",
+		"Mbarara Processing Unit":       "mbarara",
 		"Entebbe Warehouse":             "kampala",
 		"kampala":                       "kampala",
 		"mbale":                         "mbale",
+		"mbarara":                       "mbarara",
 	}
 	if code, ok := aliases[input]; ok {
 		return code
