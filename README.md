@@ -17,10 +17,10 @@ Enterprise resource planning microservice for the IAG platform — HR (employees
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
 | GET | `/bootstrap` | `erp.view_hr_overview` | HR dashboard counts + pending leave |
-| GET/POST | `/departments` | view/change employee | Department catalogue |
+| GET/POST | `/departments` | view/change employee | Department catalogue. A blank `code` is made from the name (`SITE-OPS`) |
 | GET | `/departments/:code` | `erp.view_employee` | Department detail |
 | PATCH | `/departments/:code` | `erp.change_employee` | Update department |
-| GET/POST | `/employees` | view/change employee | Employee roster (`?search`, `?limit`, `?offset`) |
+| GET/POST | `/employees` | view/change employee | Employee roster (`?search`, `?limit`, `?offset`). A blank `employee_no` gets the next number (`EMP 00244`), except on import |
 | GET | `/employees/by-operator/:ref` | `erp.view_employee` | Resolve HR record from production operator ref |
 | GET | `/operator-roster` | `erp.view_employee` or an `ERP_SERVICE_CALLERS` service token | Employees with an `operator_ref` (no contact/pay fields), paged — what iag-production projects into its operator registry |
 | GET/PATCH | `/employees/:employee_no` | view/change employee | Employee detail |
