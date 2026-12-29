@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -203,7 +204,7 @@ type CreateDepartmentInput struct {
 
 func (s *Store) CreateDepartment(ctx context.Context, in CreateDepartmentInput) (*Department, error) {
 	code := strings.ToUpper(strings.TrimSpace(in.Code))
-	if code == "" || strings.TrimSpace(in.Name) == "" {
+	if strings.TrimSpace(in.Name) == "" {
 		return nil, ErrBadInput
 	}
 	attrs := []byte("{}")
@@ -212,12 +213,23 @@ func (s *Store) CreateDepartment(ctx context.Context, in CreateDepartmentInput) 
 	}
 	var d Department
 	var out []byte
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO erp_departments (code, name, plant_code, attrs)
-		VALUES ($1, $2, NULLIF($3,''), $4)
-		RETURNING id, code, name, plant_code, active, attrs, created_at`,
-		code, in.Name, in.PlantCode, attrs).Scan(
-		&d.ID, &d.Code, &d.Name, &d.PlantCode, &d.Active, &out, &d.CreatedAt)
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if code == "" {
+			var err error
+			if code, err = departmentCodeFromName(ctx, tx, in.Name, in.PlantCode); err != nil {
+				return err
+			}
+		}
+		return tx.QueryRow(ctx, `
+			INSERT INTO erp_departments (code, name, plant_code, attrs)
+			VALUES ($1, $2, NULLIF($3,''), $4)
+			RETURNING id, code, name, plant_code, active, attrs, created_at`,
+			code, in.Name, in.PlantCode, attrs).Scan(
+			&d.ID, &d.Code, &d.Name, &d.PlantCode, &d.Active, &out, &d.CreatedAt)
+	})
+	if violates(err, "erp_departments_code_key") {
+		return nil, refuse("department code %s is already in use", code)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -407,13 +419,13 @@ func initialEmployeeStatus(raw string) (string, bool) {
 	return status, true
 }
 
-func (s *Store) resolveManagerID(ctx context.Context, managerEmployeeNo string) (*uuid.UUID, error) {
+func (s *Store) resolveManagerID(ctx context.Context, q querier, managerEmployeeNo string) (*uuid.UUID, error) {
 	managerEmployeeNo = strings.TrimSpace(managerEmployeeNo)
 	if managerEmployeeNo == "" {
 		return nil, nil
 	}
 	var id uuid.UUID
-	err := s.pool.QueryRow(ctx, `SELECT id FROM erp_employees WHERE employee_no = $1`, managerEmployeeNo).Scan(&id)
+	err := q.QueryRow(ctx, `SELECT id FROM erp_employees WHERE employee_no = $1`, managerEmployeeNo).Scan(&id)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrBadInput
@@ -436,18 +448,46 @@ func parseOptionalUserID(raw string) (*uuid.UUID, error) {
 }
 
 func (s *Store) CreateEmployee(ctx context.Context, in CreateEmployeeInput) (*Employee, error) {
-	if strings.TrimSpace(in.EmployeeNo) == "" || strings.TrimSpace(in.FirstName) == "" || strings.TrimSpace(in.LastName) == "" {
-		return nil, ErrBadInput
+	var no string
+	for attempt := 0; ; attempt++ {
+		err := s.inTx(ctx, func(tx pgx.Tx) error {
+			var err error
+			no, _, err = s.insertEmployee(ctx, tx, in)
+			return err
+		})
+		// Someone typed the number this one was about to be given: take the next.
+		if errors.Is(err, errEmployeeNoTaken) && strings.TrimSpace(in.EmployeeNo) == "" && attempt < 3 {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		break
+	}
+	emp, err := s.GetEmployee(ctx, no)
+	if err != nil {
+		return nil, err
+	}
+	s.emitEmployeeCreated(ctx, emp)
+	return emp, nil
+}
+
+// insertEmployee files one person inside the caller's transaction and returns
+// their number and id. The caller emits the event once it has committed.
+func (s *Store) insertEmployee(ctx context.Context, tx pgx.Tx, in CreateEmployeeInput) (string, uuid.UUID, error) {
+	none := uuid.Nil
+	if strings.TrimSpace(in.FirstName) == "" || strings.TrimSpace(in.LastName) == "" {
+		return "", none, ErrBadInput
 	}
 	var deptID *uuid.UUID
 	if code := strings.TrimSpace(in.DepartmentCode); code != "" {
 		var id uuid.UUID
-		err := s.pool.QueryRow(ctx, `SELECT id FROM erp_departments WHERE code = $1`, strings.ToUpper(code)).Scan(&id)
+		err := tx.QueryRow(ctx, `SELECT id FROM erp_departments WHERE code = $1`, strings.ToUpper(code)).Scan(&id)
 		if err != nil {
 			if err == pgx.ErrNoRows {
-				return nil, ErrBadInput
+				return "", none, ErrBadInput
 			}
-			return nil, err
+			return "", none, err
 		}
 		deptID = &id
 	}
@@ -457,48 +497,52 @@ func (s *Store) CreateEmployee(ctx context.Context, in CreateEmployeeInput) (*Em
 	}
 	empType, ok := NormaliseEmploymentType(in.EmploymentType)
 	if !ok {
-		return nil, ErrBadInput
+		return "", none, ErrBadInput
 	}
 	if empType == "" {
 		empType = "permanent"
 	}
 	status, ok := initialEmployeeStatus(in.Status)
 	if !ok {
-		return nil, ErrBadInput
+		return "", none, ErrBadInput
 	}
 	hireDate, err := optionalDate(in.HireDate)
 	if err != nil {
-		return nil, err
+		return "", none, err
 	}
 	birthDate, err := optionalDate(in.BirthDate)
 	if err != nil {
-		return nil, err
+		return "", none, err
 	}
 	userID, err := parseOptionalUserID(in.UserID)
 	if err != nil {
-		return nil, err
+		return "", none, err
 	}
-	managerID, err := s.resolveManagerID(ctx, in.ManagerEmployeeNo)
+	managerID, err := s.resolveManagerID(ctx, tx, in.ManagerEmployeeNo)
 	if err != nil {
-		return nil, err
+		return "", none, err
+	}
+	no := strings.TrimSpace(in.EmployeeNo)
+	if no == "" {
+		if no, err = nextEmployeeNo(ctx, tx, in, hireDate); err != nil {
+			return "", none, err
+		}
 	}
 	var id uuid.UUID
-	err = s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO erp_employees (employee_no, first_name, last_name, email, phone, department_id,
 		  job_title, employment_type, status, hire_date, birth_date, plant_code, operator_ref, user_id, manager_id, attrs)
 		VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,
 		  COALESCE(NULLIF($7,''),''),$8,$9,$10,$11,NULLIF($12,''),NULLIF($13,''),$14,$15,COALESCE($16::jsonb,'{}'))
-		RETURNING id`, in.EmployeeNo, in.FirstName, in.LastName, in.Email, in.Phone, deptID,
+		RETURNING id`, no, in.FirstName, in.LastName, in.Email, in.Phone, deptID,
 		in.JobTitle, empType, status, hireDate, birthDate, in.PlantCode, in.OperatorRef, userID, managerID, attrs).Scan(&id)
-	if err != nil {
-		return nil, err
+	if violates(err, "erp_employees_employee_no_key") {
+		return "", none, fmt.Errorf("%w: employee number %s is already used by someone else", errEmployeeNoTaken, no)
 	}
-	emp, err := s.GetEmployee(ctx, in.EmployeeNo)
 	if err != nil {
-		return nil, err
+		return "", none, err
 	}
-	s.emitEmployeeCreated(ctx, emp)
-	return emp, nil
+	return no, id, nil
 }
 
 type UpdateEmployeeInput struct {
@@ -556,7 +600,7 @@ func (s *Store) UpdateEmployee(ctx context.Context, employeeNo string, in Update
 	if err != nil {
 		return nil, err
 	}
-	managerID, err := s.resolveManagerID(ctx, in.ManagerEmployeeNo)
+	managerID, err := s.resolveManagerID(ctx, s.pool, in.ManagerEmployeeNo)
 	if err != nil {
 		return nil, err
 	}

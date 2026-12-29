@@ -385,7 +385,7 @@ func (s *Store) CreateApplication(ctx context.Context, requisitionID, candidateI
 		}
 		return nil, err
 	}
-	if err := s.recordApplicationEvent(ctx, id, "", "applied", "", ""); err != nil {
+	if err := recordApplicationEvent(ctx, s.pool, id, "", "applied", "", ""); err != nil {
 		return nil, err
 	}
 	return s.GetApplication(ctx, id)
@@ -485,7 +485,7 @@ func (s *Store) AdvanceApplication(ctx context.Context, id uuid.UUID, to, reason
 		WHERE id = $1`, id, to, reason); err != nil {
 		return nil, err
 	}
-	if err := s.recordApplicationEvent(ctx, id, existing.Stage, to, reason, actorEmployeeNo); err != nil {
+	if err := recordApplicationEvent(ctx, s.pool, id, existing.Stage, to, reason, actorEmployeeNo); err != nil {
 		return nil, err
 	}
 	return s.GetApplication(ctx, id)
@@ -502,38 +502,56 @@ func (s *Store) HireApplicant(ctx context.Context, applicationID uuid.UUID, in C
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := ApplicationStages.Transition(existing.Stage, "hired"); err != nil {
-		return nil, nil, err
-	}
-
-	// The employee is created through the ordinary path so it gets the same
-	// validation, defaults and creation event as any other hire.
-	emp, err := s.CreateEmployee(ctx, in)
+	var no string
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		// The row is held so a second click waits here, then finds the
+		// application already hired instead of filing the person twice.
+		var stage string
+		if err := tx.QueryRow(ctx, `SELECT stage FROM erp_applications WHERE id = $1 FOR UPDATE`, applicationID).Scan(&stage); err != nil {
+			return err
+		}
+		// Moving to the stage it is already at counts as allowed, so a repeat
+		// has to be refused here.
+		if stage == "hired" {
+			return refuse("this applicant has already been hired")
+		}
+		if err := ApplicationStages.Transition(stage, "hired"); err != nil {
+			return err
+		}
+		// The employee is created through the ordinary path so it gets the same
+		// validation and defaults as any other hire.
+		var empID uuid.UUID
+		var err error
+		if no, empID, err = s.insertEmployee(ctx, tx, in); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE erp_applications
+			SET stage = 'hired', stage_since = NOW(), hired_employee_id = $2, updated_at = NOW()
+			WHERE id = $1`, applicationID, empID); err != nil {
+			return err
+		}
+		if err := recordApplicationEvent(ctx, tx, applicationID, stage, "hired", "hired as "+no, actorEmployeeNo); err != nil {
+			return err
+		}
+		// A requisition whose headcount is met is filled. Left open, it keeps
+		// accepting applications for a job that no longer exists.
+		_, err = tx.Exec(ctx, `
+			UPDATE erp_job_requisitions r SET status = 'filled', closed_on = CURRENT_DATE, updated_at = NOW()
+			WHERE r.id = $1 AND r.status = 'open'
+			  AND (SELECT COUNT(*) FROM erp_applications ap
+			       WHERE ap.requisition_id = r.id AND ap.stage = 'hired') >= r.headcount`,
+			existing.RequisitionID)
+		return err
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE erp_applications
-		SET stage = 'hired', stage_since = NOW(), hired_employee_id = $2, updated_at = NOW()
-		WHERE id = $1`, applicationID, emp.ID); err != nil {
+	emp, err := s.GetEmployee(ctx, no)
+	if err != nil {
 		return nil, nil, err
 	}
-	if err := s.recordApplicationEvent(ctx, applicationID, existing.Stage, "hired",
-		"hired as "+emp.EmployeeNo, actorEmployeeNo); err != nil {
-		return nil, nil, err
-	}
-
-	// A requisition whose headcount is met is filled. Left open, it keeps
-	// accepting applications for a job that no longer exists.
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE erp_job_requisitions r SET status = 'filled', closed_on = CURRENT_DATE, updated_at = NOW()
-		WHERE r.id = $1 AND r.status = 'open'
-		  AND (SELECT COUNT(*) FROM erp_applications ap
-		       WHERE ap.requisition_id = r.id AND ap.stage = 'hired') >= r.headcount`,
-		existing.RequisitionID); err != nil {
-		return nil, nil, err
-	}
+	s.emitEmployeeCreated(ctx, emp)
 
 	app, err := s.GetApplication(ctx, applicationID)
 	if err != nil {
@@ -542,8 +560,8 @@ func (s *Store) HireApplicant(ctx context.Context, applicationID uuid.UUID, in C
 	return app, emp, nil
 }
 
-func (s *Store) recordApplicationEvent(ctx context.Context, applicationID uuid.UUID, from, to, note, actor string) error {
-	_, err := s.pool.Exec(ctx, `
+func recordApplicationEvent(ctx context.Context, q querier, applicationID uuid.UUID, from, to, note, actor string) error {
+	_, err := q.Exec(ctx, `
 		INSERT INTO erp_application_events (application_id, from_stage, to_stage, note, actor_employee_no)
 		VALUES ($1,$2,$3,$4,$5)`, applicationID, from, to, note, actor)
 	return err
