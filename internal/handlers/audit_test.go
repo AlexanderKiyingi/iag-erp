@@ -65,11 +65,12 @@ func TestInternalAuditRegisters(t *testing.T) {
 
 	// Finding → recommendation → follow-up, and Overdue is read from the date.
 	fnd := call(201, "staff", manage, "POST", "findings", m{"name": "Bins unlabelled " + tag, "engagement": eng["code"], "severity": "High", "condition": "20% unlabelled"})
-	rec := call(201, "staff", manage, "POST", "recommendations", m{"name": "Label bins " + tag, "finding": fnd["code"], "owner": "Stores lead", "priority": "High", "action": "Label all", "dueDate": day(-3), "status": "Overdue"})
+	rec := call(201, "staff", manage, "POST", "recommendations", m{"name": "Label bins " + tag, "finding": fnd["code"], "owner": "Stores lead", "priority": "High", "action": "Label all", "dueDate": day(-3)})
 	if rec["status"] != "Overdue" || rec["finding"] != "Bins unlabelled "+tag {
 		t.Fatalf("recommendation = %v", rec)
 	}
 	recID := rec["id"].(string)
+	call(400, "staff", manage, "POST", "recommendations", m{"name": "Typed " + tag, "finding": fnd["code"], "owner": "x", "priority": "Low", "action": "a", "status": "Overdue"})
 	var stored string
 	if err := d.pool.QueryRow(d.ctx, `SELECT status FROM erp_audit_recommendations WHERE id = $1`, recID).Scan(&stored); err != nil || stored != "Open" {
 		t.Fatalf("stored status = %q, %v; Overdue must not be stored", stored, err)
@@ -79,7 +80,9 @@ func TestInternalAuditRegisters(t *testing.T) {
 		t.Fatalf("overdue list = %v", over)
 	}
 	// Saving the row as shown keeps it open; a later due date clears Overdue.
+	call(400, "staff", manage, "PATCH", "recommendations/"+recID+"x", m{})
 	kept := call(200, "staff", manage, "PATCH", "recommendations/"+recID, m{"status": "Overdue", "dueDate": day(10)})
+	call(400, "staff", manage, "PATCH", "recommendations/"+recID, m{"status": "Overdue"})
 	if kept["status"] != "Open" {
 		t.Fatalf("after new due date = %v", kept["status"])
 	}

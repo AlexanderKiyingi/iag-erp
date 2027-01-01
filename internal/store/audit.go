@@ -161,6 +161,8 @@ func auditSpecFor(module string) *auditSpec {
 // AuditRegister reports whether module is one of the seven.
 func AuditRegister(module string) bool { return auditSpecFor(module) != nil }
 
+var errOverdueTyped = invalid("Overdue is worked out from the due date. Leave the status as Open or In progress")
+
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrBadInput}, args...)...)
 }
@@ -440,7 +442,7 @@ func (s *Store) CreateAudit(ctx context.Context, module string, in map[string]an
 		for _, f := range sp.Fields {
 			v := asText(in[f.Key])
 			if f.Key == "status" && strings.EqualFold(v, "Overdue") {
-				v = ""
+				return errOverdueTyped
 			}
 			n, err := sp.normalise(f, v, true)
 			if err != nil {
@@ -607,7 +609,10 @@ func (s *Store) UpdateAudit(ctx context.Context, module string, id uuid.UUID, in
 			}
 			v := asText(raw)
 			if f.Key == "status" && strings.EqualFold(v, "Overdue") {
-				continue // shown, never typed
+				if oldText("status") == "Overdue" {
+					continue // the row as it was shown; Overdue is never typed
+				}
+				return errOverdueTyped
 			}
 			n, err := sp.normalise(f, v, false)
 			if err != nil {
