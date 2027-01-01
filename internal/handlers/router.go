@@ -446,6 +446,14 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/attachments/:id", appmw.RequirePermission("erp.view_hr_records"), api.DownloadAttachment)
 		v1.DELETE("/attachments/:id", appmw.RequirePermission("erp.change_hr_records"), api.DeleteAttachment)
 		v1.PATCH("/attachments/:id", appmw.RequirePermission("erp.change_hr_records"), api.PublishAttachment)
+		// Internal audit. Reads: auditing.view or auditing.manage.
+		auditRead := appmw.RequireAnyPermission("auditing.view", "auditing.manage")
+		auditWrite := appmw.RequirePermission("auditing.manage")
+		v1.GET("/audit/:module", auditRead, api.ListAudit)
+		v1.POST("/audit/:module", auditWrite, api.CreateAudit)
+		v1.GET("/audit/:module/:id", auditRead, api.GetAudit)
+		v1.PATCH("/audit/:module/:id", auditWrite, api.UpdateAudit)
+		v1.GET("/audit/:module/:id/history", auditRead, api.AuditHistory)
 		v1.GET("/audit-trail", appmw.RequirePermission("erp.view_hr_records"), api.ListChangeTrail)
 
 		v1.GET("/integrations/status", appmw.RequirePermission("erp.view_hr_overview"), api.IntegrationStatus)
