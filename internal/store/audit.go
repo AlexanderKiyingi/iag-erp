@@ -58,6 +58,9 @@ type auditSpec struct {
 func txt(key, col, label string, req bool) auditField {
 	return auditField{Key: key, Col: col, Label: label, Required: req}
 }
+
+// attach is the app's list of stored files (it keeps the files in the document service).
+func attach() auditField { return txt("attachments", "attachments", "Attachments", false) }
 func dt(key, col, label string) auditField {
 	return auditField{Key: key, Col: col, Label: label, Kind: auditDate}
 }
@@ -74,6 +77,7 @@ var (
 				txt("lead", "lead", "Lead auditor", false), txt("period", "period", "Period", false),
 				dt("startDate", "start_date", "Start date"), dt("endDate", "end_date", "End date"),
 				enum("risk", "Risk", true, "", "High", "Medium", "Low"), txt("objective", "objective", "Objective", false),
+				attach(),
 				enum("status", "Status", false, "Planned", "Planned", "Fieldwork", "Review", "Reported", "Closed"),
 			},
 			check: func(v map[string]string) error {
@@ -96,7 +100,7 @@ var (
 			Fields: []auditField{
 				txt("name", "name", "Workpaper", true), txt("preparer", "preparer", "Preparer", false),
 				txt("reviewer", "reviewer", "Reviewer", false), dt("date", "work_date", "Date"),
-				txt("notes", "notes", "Conclusion", false),
+				txt("notes", "notes", "Conclusion", false), attach(),
 				enum("status", "Status", false, "Draft", "Draft", "Prepared", "Reviewed", "Final"),
 			},
 			Links: []auditLink{{Key: "engagement", Col: "engagement_id", Label: "Engagement", Module: "engagements", Required: true}},
@@ -115,7 +119,7 @@ var (
 				txt("owner", "owner", "Owner", false), dt("dueDate", "due_date", "Due date"),
 				txt("criteria", "criteria", "Criteria", false), txt("condition", "condition", "Condition", true),
 				txt("cause", "cause", "Cause", false), txt("effect", "effect", "Effect", false),
-				txt("recommendation", "recommendation", "Recommendation", false),
+				txt("recommendation", "recommendation", "Recommendation", false), attach(),
 				enum("status", "Status", false, "Open", "Open", "Management response", "Agreed", "Closed", "Disputed"),
 			},
 			Links: []auditLink{{Key: "engagement", Col: "engagement_id", Label: "Engagement", Module: "engagements", Required: true}}},
@@ -141,7 +145,7 @@ var (
 			Fields: []auditField{
 				txt("name", "name", "Follow-up", true), txt("auditor", "auditor", "Auditor", false), dt("date", "follow_date", "Date"),
 				enum("result", "Result", false, "Open", "Open", "Partially implemented", "Implemented", "Not implemented"),
-				txt("notes", "notes", "Notes", false),
+				txt("notes", "notes", "Notes", false), attach(),
 				enum("status", "Status", false, "Scheduled", "Scheduled", "Done", "Cancelled"),
 			},
 			Links: []auditLink{{Key: "recommendation", Col: "recommendation_id", Label: "Recommendation", Module: "recommendations", Required: true}}},
@@ -534,11 +538,23 @@ type auditChange struct {
 	To   string `json:"to"`
 }
 
+// trailText is what a change names: the files themselves are not copied into the trail.
+func trailText(key, v string) string {
+	if key != "attachments" || v == "" {
+		return v
+	}
+	var files []json.RawMessage
+	if json.Unmarshal([]byte(v), &files) != nil {
+		return "files"
+	}
+	return fmt.Sprintf("%d file(s)", len(files))
+}
+
 func createdChanges(sp *auditSpec, rec map[string]any) map[string]auditChange {
 	ch := map[string]auditChange{}
 	for _, k := range sp.shownKeys() {
 		if v, _ := rec[k].(string); v != "" {
-			ch[k] = auditChange{To: v}
+			ch[k] = auditChange{To: trailText(k, v)}
 		}
 	}
 	return ch
@@ -620,7 +636,7 @@ func (s *Store) UpdateAudit(ctx context.Context, module string, id uuid.UUID, in
 			}
 			if n != oldVals[f.Key] {
 				vals[f.Key] = n
-				changes[f.Key] = auditChange{From: oldVals[f.Key], To: n}
+				changes[f.Key] = auditChange{From: trailText(f.Key, oldVals[f.Key]), To: trailText(f.Key, n)}
 			}
 		}
 		newLinks := map[string]uuid.UUID{}

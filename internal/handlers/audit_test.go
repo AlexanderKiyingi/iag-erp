@@ -39,6 +39,11 @@ func TestInternalAuditRegisters(t *testing.T) {
 		t.Fatalf("workpaper = %v", wp)
 	}
 	wpID := wp["id"].(string)
+	files := `[{"name":"count.pdf","storageId":"abc"}]`
+	withFile := call(200, "staff", manage, "PATCH", "workpapers/"+wpID, m{"attachments": files})
+	if withFile["attachments"] != files {
+		t.Fatalf("attachments = %v", withFile["attachments"])
+	}
 	prog := call(201, "staff", manage, "POST", "audit-programs", m{"name": "Count bins", "engagement": "Stores " + tag, "procedure": "Count 20 bins"})
 	if prog["status"] != "Not started" {
 		t.Fatalf("program = %v", prog)
@@ -109,6 +114,10 @@ func TestInternalAuditRegisters(t *testing.T) {
 	hist := call(200, "staff", view, "GET", "engagements/"+engID+"/history", nil)["items"].([]any)
 	if len(hist) != 3 || hist[0].(m)["action"] != "Created" || hist[1].(m)["action"] != "Updated" || hist[2].(m)["action"] != "Reopened" || hist[2].(m)["reason"] != "Management asked for a recount" {
 		t.Fatalf("trail = %v", hist)
+	}
+	wpHist := call(200, "staff", view, "GET", "workpapers/"+wpID+"/history", nil)["items"].([]any)
+	if ch := wpHist[1].(m)["changes"].(m)["attachments"].(m); ch["to"] != "1 file(s)" {
+		t.Fatalf("the trail copied the files: %v", ch)
 	}
 	if hist[2].(m)["userEmail"] == "" {
 		t.Fatalf("trail names nobody: %v", hist[2])
