@@ -14,11 +14,21 @@ import (
 )
 
 // settingsAdmin is who may change each app's settings: that app's own
-// administrators, by the permission its service uses for them. An app not
+// administrators, by the permission only they hold. An app that keeps its
+// settings in its own service (HR, Inventory, Lab, Logistics, Procurement,
+// Finance, Contract Manager) is not listed, and an app not
 // listed keeps no settings here. The X-IAG-App header only says which app is
 // meant; without its permission it opens nothing.
 var settingsAdmin = map[string]string{
-	"iag-project-manager": "pm.admin",
+	"iag-auditor":             "auditing.manage",
+	"iag-crm":                 "admin.update",
+	"iag-distribution":        "dms.admin.update",
+	"iag-farmer-traceability": "traceability.delete_fieldagent",
+	"iag-fleet":               "fleet.import_data",
+	"iag-maintenance":         "mes.admin.write",
+	"iag-production":          "production.change_config",
+	"iag-project-manager":     "pm.admin",
+	"iag-security":            "security.delete_records",
 }
 
 // settingsApp is the calling app, or "" with the answer written when this

@@ -50,3 +50,35 @@ func TestOtherAppsKeepTheirSettings(t *testing.T) {
 		t.Fatalf("history: %v", items)
 	}
 }
+
+func TestEveryAppsAdministratorsKeepItsSettings(t *testing.T) {
+	d := newDesks(t)
+	for app, perm := range settingsAdmin {
+		d.asApp(403, app, "staff", []string{"erp.view_hr_records"}, "PUT", "/app-settings/divisions", m{"value": []string{"x"}})
+		d.asApp(200, app, "hr", []string{perm}, "PUT", "/app-settings/divisions", m{"value": []string{app + d.prefix}})
+	}
+	for app := range settingsAdmin {
+		if got := d.asApp(200, app, "staff", nil, "GET", "/app-settings/divisions", nil); !reflect.DeepEqual(got["data"], []any{app + d.prefix}) {
+			t.Errorf("%s reads %v", app, got["data"])
+		}
+	}
+	d.asApp(200, "iag-production", "hr", []string{"production.change_config"}, "PUT", "/app-settings/production-report-templates", m{"value": []any{}})
+}
+
+// A person's drafts stay in the app they were made in.
+func TestDraftsStayInTheirApp(t *testing.T) {
+	d := newDesks(t)
+	form := m{"module": "sales", "entity": "orders" + d.prefix, "title": "half done", "data": m{"qty": "4"}}
+	path := "/me/form-drafts?module=sales&entity=orders" + d.prefix
+	saved := d.asApp(200, "iag-fleet", "staff", nil, "PUT", "/me/form-drafts", form)["data"].(m)
+	count := func(app, who string) int {
+		rows, _ := d.asApp(200, app, who, nil, "GET", path, nil)["data"].([]any)
+		return len(rows)
+	}
+	if count("iag-fleet", "staff") != 1 || count("iag-fleet", "hr") != 0 || count("iag-hr", "staff") != 0 || count("iag-crm", "staff") != 0 {
+		t.Fatal("a draft is missing, or shown to another person or app")
+	}
+	id := "/me/form-drafts/" + saved["id"].(string)
+	d.asApp(404, "iag-crm", "staff", nil, "DELETE", id, nil)
+	d.asApp(200, "iag-fleet", "staff", nil, "DELETE", id, nil)
+}

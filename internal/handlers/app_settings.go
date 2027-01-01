@@ -81,14 +81,20 @@ func settingAuthor(c *gin.Context) string {
 	return claims.Subject
 }
 
-// draftOwner is whose drafts these are: the signed-in person. A service or a
-// local run without sign-in owns none.
+// draftOwner is whose drafts these are: the signed-in person, in the app they
+// are using, so one app never lists another's. The HR app's drafts came first
+// and carry no app. A service or a local run without sign-in owns none.
 func draftOwner(c *gin.Context) string {
 	claims, ok := appmw.PlatformClaims(c)
 	if !ok || !claims.IsUser() {
 		return ""
 	}
-	return strings.TrimSpace(claims.Subject)
+	owner := strings.TrimSpace(claims.Subject)
+	app := strings.ToLower(strings.TrimSpace(c.GetHeader("X-IAG-App")))
+	if owner == "" || app == "" || app == "iag-hr" || !appSlug.MatchString(app) {
+		return owner
+	}
+	return app + "/" + owner
 }
 
 // ListMyFormDrafts is the caller's drafts for ?module=&entity=.
