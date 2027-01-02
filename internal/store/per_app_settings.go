@@ -18,16 +18,18 @@ import (
 // in the browser, and mail server details hold a password every reader would
 // see.
 var perAppSettingNames = map[string]bool{
-	"business-records":    true,
-	"claim-payers":        true,
-	"control-accounts":    true,
-	"customer-portals":    true,
-	"document-template":   true,
-	"payment-rules":       true,
-	"receipt-rules":       true,
-	"recurring-templates": true,
-	"supplier-categories": true,
-	"tax-codes":           true,
+	"business-records":  true,
+	"claim-payers":      true,
+	"control-accounts":  true,
+	"customer-portals":  true,
+	"document-template": true,
+	"payment-rules":     true,
+	// Report layouts people saved in the Production app, shared by its users.
+	"production-report-templates": true,
+	"receipt-rules":               true,
+	"recurring-templates":         true,
+	"supplier-categories":         true,
+	"tax-codes":                   true,
 }
 
 // IsPerAppSettingName reports whether another app may keep this setting here.
