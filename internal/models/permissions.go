@@ -41,6 +41,8 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{"erp.view_production_order", "View ERP production orders"},
 		{"erp.change_production_order", "Create or update production orders"},
 		{"erp.admin.read", "View admin audit logs and monitoring"},
+		{"auditing.view", "View internal audit engagements, workpapers, findings and follow-ups"},
+		{"auditing.manage", "Keep internal audit engagements, workpapers, findings and follow-ups"},
 		{"audit.view_api_log", "Read HTTP audit entries"},
 	}
 }

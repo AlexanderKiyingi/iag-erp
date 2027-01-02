@@ -41,6 +41,9 @@ var trailSkip = map[string]bool{
 	"/api/v1/me/app-changes": true,
 	// Other apps' settings go on their own app's history.
 	"/api/v1/app-settings/:name": true,
+	// Internal audit keeps its own trail (store/audit.go).
+	"/api/v1/audit/:module":     true,
+	"/api/v1/audit/:module/:id": true,
 }
 
 /*
